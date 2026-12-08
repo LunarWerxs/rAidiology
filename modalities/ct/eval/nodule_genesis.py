@@ -324,9 +324,10 @@ def peak_gb(prior):
     return max(prior, torch.cuda.max_memory_allocated() / 2 ** 30)
 
 
-def run_pretrain(out, pool, train_rows, held_rows, cfg, seed, stop_at=None):
+def run_pretrain(out, pool, train_rows, held_rows, cfg, seed, stop_at=None, led=None):
     """Train (or resume) the restoration net, then write encoder.pt and meta.json to `out`. Returns the run's
-    numbers; None when stop_at stops it early (selftest only)."""
+    numbers; None when stop_at stops it early (selftest only). `led` (the ledger run) gets the training loss and
+    learning rate at each log line."""
     if not len(train_rows):
         raise SystemExit("the NLST pool has no training series")
     rows = len(train_rows) + len(held_rows)
@@ -380,6 +381,8 @@ def run_pretrain(out, pool, train_rows, held_rows, cfg, seed, stop_at=None):
             loss.backward()
             opt.step()
             sched.step()
+            if led is not None:
+                led.items(len(xs), "cubes")
             acc = acc + loss.detach()
             seen += 1
 
@@ -393,6 +396,9 @@ def run_pretrain(out, pool, train_rows, held_rows, cfg, seed, stop_at=None):
                 curve.append([step, mean])
                 print("  genesis step %d of %d, restoration loss %.5f, %.0f cubes a second, using %.0f%% of the card"
                       % (step, steps, mean, seen * batch / max(now - log_t, 1e-9), 100 * pace.used()), flush=True)
+                if led is not None:
+                    led.point("train.loss@step", step, mean)
+                    led.point("lr", step, opt.param_groups[0]["lr"])
                 log_t, acc, seen = now, 0.0, 0
             if len(held_arr) and (step % cfg["held_every"] == 0 or step == steps):
                 held_curve.append([step, held_loss(net, held_arr)])
@@ -450,7 +456,7 @@ def pretrain(a):
         rows = len(train_rows) + len(held_rows)
         led.settings_from({**settings_of(cfg, a.seed, rows), "lr": cfg["lr"], "weight_decay": cfg["weight_decay"],
                            "warmup": cfg["warmup"], "held_share": HELD_SHARE})
-        res = run_pretrain(out, pool, train_rows, held_rows, cfg, a.seed)
+        res = run_pretrain(out, pool, train_rows, held_rows, cfg, a.seed, led=led)
         for s, v in res["loss_curve"]:
             led.point("loss", s, v)
         for s, v in res["held_curve"]:

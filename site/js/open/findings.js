@@ -90,7 +90,7 @@ export async function attach(doc, series) {
     if (fp && fp === want) hit = i;
   }
   if (hit < 0) {
-    return { seriesIndex: -1, outlines: new Map() };
+    return { seriesIndex: -1, outlines: new Map(), measures: new Map() };
   }
   const slices = series[hit].slices;
   const prints = await Promise.all(slices.map((s) => fingerprint(s.info.sopUid)));
@@ -104,7 +104,13 @@ export async function attach(doc, series) {
     const at = place(row);
     if (at >= 0 && Array.isArray(row.paths)) outlines.set(at, row.paths);
   }
-  return { seriesIndex: hit, outlines };
+  // Measurements drawn over a film (spine X-ray: modalities/spine_xray/measure.py's drawing), same matching.
+  const measures = new Map();
+  for (const row of Array.isArray(doc.measures) ? doc.measures : []) {
+    const at = place(row);
+    if (at >= 0 && row.measure && Array.isArray(row.measure.lines)) measures.set(at, row.measure);
+  }
+  return { seriesIndex: hit, outlines, measures };
 }
 
 /** One outline as core/findings.py's encode_path wrote it: base64 of zigzag varints, each the step

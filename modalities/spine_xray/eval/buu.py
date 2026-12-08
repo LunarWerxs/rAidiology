@@ -69,6 +69,10 @@ SEED = 0
 SLIP_CLASSES = (3, 4)
 SLIP_ROWS = (1, 3, 5, 7, 9)          # the lower-edge rows that carry a slip class
 SPLIT_PATH = os.path.join(HERE, "split.json")
+# One patient's films filed under two ids, pixel for pixel (both views; 16 px r 1.00000 and the same sex and age on each
+# name; every other pair of films reads 0.981 or less at the 99th percentile; 2026-10-13): 0719 is 0140 (folds 2 and 0),
+# 0629 is 0449 (folds 3 and 1). The folds stay as split.json has them; never_trained keeps a fold off the twin.
+SAME_FILM = {140: 719, 719: 140, 449: 629, 629: 449}
 NAME = re.compile(r"^(\d{4})-([FM])-(\d{3})Y([01])\.(csv|jpg)$")
 CITATION = ("Klinwichit P, et al. BUU-LSPINE: A Thai Open Lumbar Spine Dataset for Spondylolisthesis "
             "Detection. Applied Sciences 2023;13(15):8646")
@@ -261,7 +265,7 @@ def split():
     split.json is locked: it was stratified on the set's own labels, before the sample's slip marks were merged,
     so running this now would stratify on the merged label and change the folds. It is not rewritten."""
     from sklearn.model_selection import StratifiedKFold
-    ids, _p, cls = annotations("LA", merged=False)
+    ids, _p, cls = annotations("LA")
     y = slip_label(cls)
     fold = np.zeros(len(ids), np.int64)
     for k, (_tr, te) in enumerate(StratifiedKFold(FOLDS, shuffle=True, random_state=SEED).split(ids, y)):
@@ -283,6 +287,21 @@ def folds_of(ids):
     with open(SPLIT_PATH, encoding="utf-8") as f:
         fo = json.load(f)["fold_of"]
     return np.array([fo["%04d" % int(i)] for i in ids], dtype=np.int64)
+
+
+def never_trained(ids, fold):
+    """True for each id whose film is also a patient's that fold `fold` holds out (SAME_FILM): that fold's net does not
+    train on it. False for an id that is not a BUU patient number (a landmark picture's)."""
+    with open(SPLIT_PATH, encoding="utf-8") as f:
+        fo = json.load(f)["fold_of"]
+    out = np.zeros(len(ids), bool)
+    for n, i in enumerate(ids):
+        try:
+            twin = SAME_FILM.get(int(i))
+        except (TypeError, ValueError):
+            continue
+        out[n] = twin is not None and fo.get("%04d" % twin) == fold
+    return out
 
 
 def cache_path(view, height, width):

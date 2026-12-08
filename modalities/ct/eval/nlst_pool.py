@@ -5,7 +5,10 @@ are cut from it: 24 centred on random lung voxels, and 24 on random lung voxels 
 nodules, scars). Where a series has fewer such dense voxels, the rest are drawn uniformly and counted.
 Two sources: the prepared LIDC-annot-NLST501 volumes (nlst501.py), and NLST's own labelled copy under
 Datasets/public/nlst-labelled, read in memory with lung_prepare's own steps. A series met in both is used
-once, from the prepared volume.
+once, from the prepared volume. A series whose 1 mm picture is a LIDC-IDRI scan's (nlst501.thumb_of at
+nlst501.SAME_AT or above against every prepared LIDC box) is skipped: three NLST501 scans proved to be LIDC
+scans under other uids (nlst501.SAME_AS_LIDC), and pre-training on one would show the trunk a scan LUNA16's
+folds hold out. `check` refuses a pool built without that comparison.
 
 Why. The stage 2 false-alarm reducer (nodule_fpr.py) has only the labelled nodules to learn from. Its trunk
 can first learn what lung tissue looks like from these cubes by restoration (idea 107, docs/efficiency/
@@ -111,16 +114,17 @@ def _labelled(folder):
 
 def _work(task):
     import torch
+    import nlst501
     torch.set_num_threads(1)
     uid, patient, source, path = task
     try:
         u8 = np.load(path) if source == "nlst501" else _labelled(path)
         cubes, centres, short = sample(u8, seed_of(uid))
     except Skip as e:
-        return uid, patient, source, str(e), None, None, 0
+        return uid, patient, source, str(e), None, None, 0, None
     except Exception as e:  # noqa: BLE001
-        return uid, patient, source, "failed: %s: %s" % (type(e).__name__, e), None, None, 0
-    return uid, patient, source, None, cubes, centres, short
+        return uid, patient, source, "failed: %s: %s" % (type(e).__name__, e), None, None, 0, None
+    return uid, patient, source, None, cubes, centres, short, nlst501.thumb_of(u8)
 
 
 def _results(todo, jobs):
@@ -191,7 +195,10 @@ def _trim_csv(path, rows):
     _atomic(path, write)
 
 
-def build(candidates, folder=None, jobs=4):
+def build(candidates, folder=None, jobs=4, lidc=None):
+    """`lidc`: (uids, thumbs) of the LIDC-IDRI boxes a series must not match (nlst501.lidc_ref() when None)."""
+    import nlst501
+    lidc_uids, lidc_thumbs = lidc if lidc is not None else nlst501.lidc_ref()
     folder = folder or DEFAULT_FOLDER
     npy, csv_path, json_path = _files(folder)
     total = len(candidates)
@@ -207,16 +214,23 @@ def build(candidates, folder=None, jobs=4):
         arr = np.lib.format.open_memmap(npy, mode="r+")
     else:
         state = {"rows": 0, "capacity": PER_SERIES * total, "cube": CUBE, "series_done": [], "skipped": {},
-                 "dense_short": 0, "complete": False}
+                 "dense_short": 0, "complete": False, "lidc_boxes_compared": len(lidc_uids)}
         arr = np.lib.format.open_memmap(npy, mode="w+", dtype=np.uint8, shape=(state["capacity"], CUBE, CUBE, CUBE))
         with open(csv_path, "w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerow(CSV_COLS)
         _save_json(json_path, state)
+    if "lidc_boxes_compared" not in state:
+        raise SystemExit("%s predates the LIDC look-alike check (2026-10-12); delete the nlst_pool48 files to rebuild"
+                         % json_path)
     done = set(state["series_done"]) | set(state["skipped"])
     todo = [c for c in candidates if c[0] not in done]
     print("%d candidate series, %d already done, %d to read" % (total, len(done), len(todo)), flush=True)
     t0 = time.time()
-    for uid, patient, source, reason, cubes, centres, short in _results(todo, jobs):
+    for uid, patient, source, reason, cubes, centres, short, thumb in _results(todo, jobs):
+        if reason is None and len(lidc_uids):
+            r = lidc_thumbs @ thumb
+            if r.max() >= nlst501.SAME_AT:
+                reason = "the same scan as LIDC-IDRI series %s (r %.4f)" % (lidc_uids[int(r.argmax())], r.max())
         if reason is None:
             r0 = state["rows"]
             arr[r0:r0 + len(cubes)] = cubes
@@ -251,14 +265,15 @@ def build(candidates, folder=None, jobs=4):
 def check(folder=None):
     npy, csv_path, json_path = _files(folder or DEFAULT_FOLDER)
     state = _read_state(json_path)
+    assert "lidc_boxes_compared" in state, "the pool predates the LIDC look-alike check: rebuild it"
     arr = np.load(npy, mmap_mode="r")
     rows = state["rows"]
     assert arr.shape[0] == state["capacity"] and rows <= state["capacity"], "npy and json disagree on capacity"
     csv_rows = _csv_rows(csv_path)
     assert [int(r["row"]) for r in csv_rows] == list(range(rows)), "csv rows are not 0..%d" % (rows - 1)
     dense = sum(r["kind"] == "dense" for r in csv_rows)
-    print("series done %d, skipped %d, rows %d, complete %s"
-          % (len(state["series_done"]), len(state["skipped"]), rows, state["complete"]))
+    print("series done %d, skipped %d, rows %d, complete %s; every series compared with %d LIDC boxes"
+          % (len(state["series_done"]), len(state["skipped"]), rows, state["complete"], state["lidc_boxes_compared"]))
     reasons = collections.Counter(re.sub(r"\d+(\.\d+)?", "#", r) for r in state["skipped"].values())
     for reason, n in reasons.most_common():
         print("  skipped %d: %s" % (n, reason))
@@ -324,7 +339,21 @@ def selftest():
             np.save(p, v)
             cands.append((uid, "p%d" % i, "nlst501", p))
         out = os.path.join(tmp, "pool")
-        r1 = build(cands, folder=out, jobs=1)
+        none = ([], np.zeros((0, 4096), np.float32))
+        import nlst501
+        # a LIDC box under another uid is skipped by its pixels; the two phantoms above (r 0.998 to each other, 0.08
+        # to this one) are not
+        hu = np.full((80, 80, 80), 40, np.float32)
+        hu[8:72, 10:40, 20:60] = -800
+        p = os.path.join(src, "1.2.3.3.npy")
+        np.save(p, lp.to_uint8(hu))
+        copy = os.path.join(tmp, "copy")
+        rc = build(cands + [("1.2.3.3", "p2", "nlst501", p)], folder=copy, jobs=1,
+                   lidc=(["lidc.1"], np.stack([nlst501.thumb_of(lp.to_uint8(hu))])))
+        assert rc["series_done"] == 2 and rc["series_skipped"] == 1, rc
+        assert list(_read_state(_files(copy)[2])["skipped"]) == ["1.2.3.3"]
+        assert _read_state(_files(copy)[2])["skipped"]["1.2.3.3"].startswith("the same scan as LIDC-IDRI series lidc.1")
+        r1 = build(cands, folder=out, jobs=1, lidc=none)
         assert r1["complete"] and r1["cubes"] == 2 * PER_SERIES, r1
         assert r1["series_done"] == 2 and r1["series_skipped"] == 0 and r1["dense_short"] == PER_KIND, r1
         npy, csv_path, json_path = _files(out)
@@ -339,7 +368,7 @@ def selftest():
             assert np.array_equal(arr[int(r["row"])], ref_cut(vols[r["series_uid"]], c)), \
                 "row %s is not the cube at its centre" % r["row"]
         del arr
-        r2 = build(cands, folder=out, jobs=1)
+        r2 = build(cands, folder=out, jobs=1, lidc=none)
         assert r2 == r1, "a second build changed the result"
         assert _csv_rows(csv_path) == rows, "a second build changed the csv"
     print("selftest ok")

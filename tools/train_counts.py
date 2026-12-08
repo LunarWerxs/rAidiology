@@ -1,6 +1,6 @@
 """How many times each model has been trained, from the ledgers.
 Reads the *.jsonl ledgers in RAIDIOLOGY_LEDGER (default <repo>/ledger) and counts the version folders each model's
-globs name. Prints the table that sits between the train-counts markers in docs/VS_DOCTORS.md; --write replaces only
+globs name. Prints the table that sits between the train-counts markers in docs/VS_DOCTORS.md (in the CrAInium); --write replaces only
 the text between the markers. The as-of time is the newest counted ledger line.
 A model's round is its count of trainings: round N is the N-th distinct version trained, in time order. A version's
 time is the ledger's first `at` for it, or, for a version the ledger never names (trained before it began, or beside
@@ -10,7 +10,7 @@ other glob is under <work>/eval (RAIDIOLOGY_WORK overrides work/). A folder coun
 ends in v<number> (`v101.failed1` does not). A glob ending `|<file glob>` (`corners-v*|LA-*`) counts only folders that
 hold a file matching it, so a front-only folder is never a side round. A folder-only version younger than the model's newest ledger version is a
 run in progress and gets no round. Ties are broken by version number.
---rounds lists the rounds; --write also rewrites docs/ROUNDS.md whole.
+--rounds lists the rounds; --write also rewrites docs/ROUNDS.md (in the CrAInium) whole.
   python tools/train_counts.py
   python tools/train_counts.py --rounds
   python tools/train_counts.py --write [--doc docs/VS_DOCTORS.md] [--rounds-doc docs/ROUNDS.md]"""
@@ -23,6 +23,8 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from core.crainium import read_doc, write_doc  # noqa: E402
 START, END = "<!-- train-counts:start -->", "<!-- train-counts:end -->"
 
 # (ledger file, regex on name, row name, line it serves, tuple of folder globs: under work/eval, or `models:` = under
@@ -142,13 +144,6 @@ def rounds(found=None):
     return out
 
 
-def round_of(name, version):
-    for r in rounds()[name]:
-        if r["version"] == version:
-            return r["round"]
-    raise KeyError((name, version))
-
-
 def when(iso):
     return iso[:10] + " " + iso[11:16]
 
@@ -201,8 +196,7 @@ def rounds_doc():
 
 
 def write(doc, block):
-    with open(doc, "rb") as f:
-        raw = f.read().decode("utf-8")
+    raw = read_doc(doc)
     if raw.count(START) != 1 or raw.count(END) != 1:
         sys.exit("train_counts: %s needs exactly one %s and one %s (found %d and %d)"
                  % (doc, START, END, raw.count(START), raw.count(END)))
@@ -212,17 +206,16 @@ def write(doc, block):
         sys.exit("train_counts: the end marker comes before the start marker in %s" % doc)
     nl = "\r\n" if "\r\n" in raw else "\n"
     new = head + START + nl + block.replace("\n", nl) + nl + END + tail
-    with open(doc, "wb") as f:
-        f.write(new.encode("utf-8"))
+    write_doc(doc, new)
 
 
 def main():
     ap = argparse.ArgumentParser(description="Rebuild VS_DOCTORS' training-count table from the ledgers.")
     ap.add_argument("--write", action="store_true", help="replace the text between the markers in --doc")
-    ap.add_argument("--doc", default=os.path.join(ROOT, "tools", "VS_DOCTORS.md"))
+    ap.add_argument("--doc", default="docs/VS_DOCTORS.md", help="a CrAInium doc path")
     ap.add_argument("--rounds", action="store_true", help="print every model's rounds")
-    ap.add_argument("--rounds-doc", default=os.path.join(ROOT, "tools", "ROUNDS.md"),
-                    help="the generated rounds document that --write rewrites")
+    ap.add_argument("--rounds-doc", default="docs/ROUNDS.md",
+                    help="the generated rounds document (a CrAInium doc path) that --write rewrites")
     a = ap.parse_args()
     if a.rounds:
         for name, rs in rounds().items():
@@ -233,8 +226,7 @@ def main():
     block = build()
     if a.write:
         write(a.doc, block)
-        with open(a.rounds_doc, "w", encoding="utf-8", newline="\n") as f:
-            f.write(rounds_doc())
+        write_doc(a.rounds_doc, rounds_doc())
     else:
         print(block)
 

@@ -25,7 +25,7 @@
   <a class="skip" href="#main">Skip to the content</a>
   <header class="site-head">
     <div class="site-head-in">
-      <a class="brand" href="index.html" aria-label="rAidiology home"><img src="img/logo.svg" width="32" height="32" alt=""><span class="brand-name">rAidiology</span></a>
+      <a class="brand" href="index.html" aria-label="rAidiology home"><img src="img/mark.svg" width="32" height="32" alt=""><span class="brand-name">rAidiology</span></a>
       <nav id="site-nav" class="site-nav" aria-label="Main">
         <a class="nav-home" href="index.html">Home</a>
         <a class="nav-home" href="open.html?sample=1">Sample scan</a>
@@ -51,7 +51,7 @@
       <div class="wrap">
         <h1>Back our research models</h1>
         <p class="lede">Your support pays for the computer time that trains our research models. The app stays free.</p>
-        <p class="head-links"><a href="pricing.html#companies">See company licenses</a><a href="#invest">For investors</a></p>
+        <p class="head-links"><a href="pricing.html#companies">See company licenses</a><a href="#hardware">Donate hardware</a><a href="#invest">For investors</a></p>
       </div>
     </section>
 
@@ -77,24 +77,22 @@
           </div>
           <div class="readout" id="give-readout" aria-live="polite" aria-atomic="true">
             <p class="r-hours" id="give-hours">That pays for about <strong>9 hours</strong> of rented GPU time (a GPU is the graphics chip that trains a model), training our research models.</p>
-            <div class="r-level" id="give-level"><strong>Perks go to monthly backers: a role on Discord from $5, from $15 your name in the supporters list and a vote on what we train next, and at $50 a name or logo on the project's GitHub page.</strong> <button type="button" class="perk-switch">Switch to Monthly</button></div>
-            <p class="r-claim" id="give-claim" hidden>After you pay, reply to the receipt email with your Discord username to claim them.</p>
+            <p class="fine r-share">After you give, tell a friend: "I helped fund cancer research."</p>
           </div>
           <ul class="before-pay">
-            <li id="give-renew" hidden>It renews each month, and you can cancel any time.</li>
-            <li>LunarWerx LLC is a for-profit company, so support is not a charitable gift.</li>
+            <li id="give-renew" hidden>It renews each month, and you can cancel any time at <a href="https://link.com">link.com</a>.</li>
+            <li>LunarWerx LLC is a for-profit company, so support is not tax-deductible.</li>
           </ul>
           <div class="give-cta">
             <a class="btn give-btn" id="give-go" href="https://buy.stripe.com/7sY9ATagDbjq5yC95l9Zm01?prefilled_amount=1500">Pay $15 once</a>
             <p class="give-err" id="give-err" hidden></p>
-            <p class="give-next" id="give-next">The secure Stripe page shows Connections Global LLC. It runs our payments and has the same owner as rAidiology. Your receipt comes by email.</p>
+            <p class="give-next" id="give-next">Next is Stripe's secure page. It will say Connections Global LLC, the company that takes payments for LunarWerx LLC, which makes rAidiology (details under "Why a different name?" below). Your receipt comes by email. After you pay, reply to it with your Discord username to get your perks.</p>
           </div>
           <details class="pay-details">
-            <summary><span>How payment works <span class="sum-sub">Card statement and limits</span></span></summary>
+            <summary><span>How payment works <span class="sum-sub">Why a different name, statement and limits</span></span></summary>
             <ul class="pay-list">
-              <li>The Stripe checkout page shows Connections Global LLC. It runs our payments and has the same owner as rAidiology.</li>
-              <li>Link, from Stripe, takes your card payment. Your card statement starts with LINK.COM.</li>
-              <li>LunarWerx LLC makes rAidiology. Support is not tax-deductible.</li>
+              <li><strong>Why a different name?</strong> Connections Global LLC is our authorised reseller and shares an owner with LunarWerx LLC. Stripe shows the seller's name, so that is what you will see.</li>
+              <li>On your card statement you will see LINK.COM. The Stripe page may show Connections Global LLC, which handles payments for LunarWerx LLC, the company that makes rAidiology.</li>
               <li>The most you can pay is $1,000 a month, or $5,000 once.</li>
             </ul>
             <p class="pay-links-h" id="pay-links-h">Or go straight to checkout</p>
@@ -152,30 +150,6 @@
       </div>
     </section>
 
-    <section class="sec" aria-labelledby="after-h">
-      <div class="wrap">
-        <div class="sec-head"><h2 id="after-h">After you pay</h2></div>
-        <ul class="card-grid three-up after">
-          <li class="card">
-            <h3>Get your perks</h3>
-            <p>Your receipt comes by email. Reply to it with your Discord username. If your tier puts you on the supporters list or on the GitHub page, add the name or logo you'd like shown.</p>
-            <p class="fine">Never post a receipt or an email address on Discord.</p>
-            <div class="card-foot"><p class="foot-q">No email after an hour?</p><a class="after-link" id="perks-mail" href="mailto:contact@lunarwerx.com?subject=My%20rAidiology%20supporter%20perks&amp;body=Discord%20username%3A%20%0AEmail%20I%20paid%20with%3A%20%0AName%20for%20the%20supporters%20list%20(optional)%3A%20%0A">Write to us</a></div>
-          </li>
-          <li class="card">
-            <h3>Cancel any time</h3>
-            <p>Sign in at <a href="https://link.com">link.com</a> with the email you paid with, since Link runs the checkout. Or send the ready-made cancel email, and we'll cancel the same working day.</p>
-            <div class="card-foot"><a class="after-link" href="mailto:contact@lunarwerx.com?subject=Cancel%20my%20rAidiology%20support&amp;body=Please%20cancel%20my%20rAidiology%20supporter%20subscription.%20Email%20I%20paid%20with%3A%20">Send the cancel email</a></div>
-          </li>
-          <li class="card">
-            <h3>Refunds</h3>
-            <p>Ask within 14 days of a supporter payment, by email or through Link's support.</p>
-            <div class="card-foot"><a class="after-link" href="mailto:contact@lunarwerx.com?subject=rAidiology%20refund">Ask for a refund</a></div>
-          </li>
-        </ul>
-      </div>
-    </section>
-
     <section class="sec" aria-labelledby="faq-h">
       <div class="wrap terms">
         <div class="terms-head">
@@ -185,12 +159,28 @@
         <div class="faq">
           <details>
             <summary>Does paying add anything to the app?</summary>
-            <p>No. Everyone gets the same free app. The perks live on Discord, in the supporters list and on the project's GitHub page, and they never include early or private access to a research model.</p>
+            <p>No. Everyone gets the same free app. Your payment buys training time and nothing else, so there is no early or private access to a research model.</p>
           </details>
           <details>
             <summary>Does company sponsorship cover commercial use?</summary>
             <p>No. Using the models in a product or an internal tool needs a <a href="pricing.html#companies">commercial license</a>, and a sponsorship doesn't include one.</p>
           </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec" aria-labelledby="hardware-h">
+      <div class="wrap">
+        <div class="card invest-card" id="hardware">
+          <div class="inv-text">
+            <h2 id="hardware-h">Donate hardware</h2>
+            <p>Today our research models train on one home graphics card, so retired hardware goes straight into training.</p>
+            <p>What helps most: NVIDIA GPUs with 8 GB or more of memory, GPU workstations, servers, and RAM. Older is fine, and machines can be combined.</p>
+            <p>We pick up anywhere in Houston; elsewhere in Texas, email us and we will work it out. Remove the drives if you like; any drive left in is wiped before use.</p>
+            <p>This is a donation to LunarWerx LLC, a for-profit company, so it is not tax-deductible.</p>
+            <p class="fine">After you give, tell a friend: "I donated hardware to help fund cancer research."</p>
+          </div>
+          <a class="btn tonal" href="mailto:contact@lunarwerx.com?subject=Hardware%20donation">Email us about hardware</a>
         </div>
       </div>
     </section>
@@ -211,7 +201,7 @@
   <footer class="site-foot">
     <div class="site-foot-in">
       <div>
-        <a class="brand" href="index.html"><img src="img/logo.svg" width="28" height="28" alt=""><span class="brand-name">rAidiology</span></a>
+        <a class="brand" href="index.html"><img src="img/mark.svg" width="28" height="28" alt=""><span class="brand-name">rAidiology</span></a>
         <p class="disclaim">Not a medical device. For education and research.</p>
         <p class="foot-legal">LunarWerx LLC is a for-profit company. Payments are not charitable donations.</p>
       </div>

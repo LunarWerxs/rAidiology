@@ -3,11 +3,14 @@
     save_partial(path, payload)   atomic write; the payload is a dict that carries "fingerprint"
     load_partial(path, fp)        the payload, or None (missing, unreadable, other fingerprint, no resume)
     rng_state() / set_rng_state(d)  python, numpy, torch CPU and every CUDA device
-    Every(seconds=None)           a wall-clock trigger: .due() after that many seconds, .mark() resets it
+    Every(seconds=None)           a wall-clock trigger: .due() after that many seconds or while the save-now file
+                                  exists, .mark() resets it and removes that file
     clear_partial(path)           removes the partial and its .tmp once the fold's final checkpoint is saved
 
 The partial is never part of a training fingerprint, so folds saved without one still resume.
 Env RAIDIOLOGY_SAVE_EVERY_S (default 300) sets Every's seconds; RAIDIOLOGY_NO_RESUME=1 ignores partials.
+Env RAIDIOLOGY_SAVE_NOW_FILE names a file whose existence makes Every due at once: the GPU fleet's box agent creates it
+when AWS gives a Spot machine its two-minute notice, so the fold saves before the machine goes and loses about nothing.
 """
 import os
 import random
@@ -65,13 +68,20 @@ class Every:
 
     def __init__(self, seconds=None):
         self.seconds = float(os.environ.get("RAIDIOLOGY_SAVE_EVERY_S") or 300) if seconds is None else float(seconds)
+        self.now_file = os.environ.get("RAIDIOLOGY_SAVE_NOW_FILE") or None
         self.last = time.time()
 
     def due(self):
-        return time.time() - self.last >= self.seconds
+        return time.time() - self.last >= self.seconds or bool(self.now_file and os.path.exists(self.now_file))
 
     def mark(self):
+        """Called after a save: the clock restarts and a save-now request is answered (its file removed)."""
         self.last = time.time()
+        if self.now_file:
+            try:
+                os.remove(self.now_file)
+            except FileNotFoundError:
+                pass
 
 
 def clear_partial(path):

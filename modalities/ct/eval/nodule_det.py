@@ -27,6 +27,7 @@ fold{k}_diameters.csv beside each candidate's diameter. Each place the blob find
 candidates file, when it exists for the scan) gets the heatmap value at its nearest cell, in blob_heat_oof.csv.
 
     python modalities/ct/eval/nodule_det.py train --version N [--folds 0 1] [--steps S] [--set key=value]
+    python modalities/ct/eval/nodule_det.py train --version N --kill-ref V [--kill-margin M] [--kill-metric cpm|reach]
     python modalities/ct/eval/nodule_det.py read --version N [--folds 0 1] [--set key=value]
     python modalities/ct/eval/nodule_det.py heat --version N --places CSV --out CSV [--folds K ...] [--set key=value]
     python modalities/ct/eval/nodule_det.py bench [--set key=value] [--nodule-v2]
@@ -40,6 +41,7 @@ scores them with froc.py. Env RAIDIOLOGY_DET_CARD_GB (default 5.0) is the share 
 """
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -73,14 +75,35 @@ CFG = {
     "nodule_share": 0.5, "shift_mm": 40.0, "max_balls": 8,
     "scale": [0.8, 1.25], "rotate_deg": 15.0, "gamma": [0.8, 1.25],
     "sigma_min": 0.5, "size_weight": 0.1, "offset_weight": 1.0,
+    "label_rscale": 1.0,   # the training target's nodule radius x this (fake-ground lever, attempt 4's rscale 0.6); 1.0 is the
+                           # unchanged target and is left out of the fingerprint, so every run made at 1.0 keeps its fingerprint
     "seed": 0, "log_every": 200, "save_every": 2000, "workers": 8, "prefetch": 3,   # the last three: not in the fingerprint
     # reading
     "overlap": 0.5, "top": 100, "read_batch": 2, "pool": 3,
+    "tta": 0,        # 1: each window read at all 8 axis flips and the outputs averaged back (idea 192); 0: read once
 }
-READ_KEYS = ("overlap", "top", "read_batch", "pool")
+READ_KEYS = ("overlap", "top", "read_batch", "pool", "tta")
 NOT_TRAINING = (*READ_KEYS, "save_every", "workers", "prefetch", "log_every")   # settings that are not training's
 SYNC_EVERY = 4
 NODULE_COLUMNS = ["seriesuid", "coordX", "coordY", "coordZ", "probability", "fold"]   # nodule.py's candidates_oof.csv
+
+
+LABEL_FILES = ("ann.csv", "exc.csv", "scans.csv")      # single_reader.py build's files: the nodules, the excluded marks, the scans labelled
+
+
+def reference_of(a):
+    """(nodules, excluded) the run learns from and is read against: LUNA16's, or with --labels DIR one LIDC reader's own
+    marks (single_reader.py build, idea 196). Off by default, so det-v1 and det-v2 are unchanged."""
+    d = getattr(a, "labels", None)
+    if not d:
+        return nodule.reference()
+    return tuple(pd.read_csv(os.path.join(d, n), dtype={"seriesuid": str}) for n in LABEL_FILES[:2])
+
+
+def labelled_scans(a):
+    """The scans a --labels run trains on (those the reader marked a session for), None without --labels."""
+    d = getattr(a, "labels", None)
+    return None if not d else set(pd.read_csv(os.path.join(d, "scans.csv"), dtype={"seriesuid": str}).seriesuid)
 
 
 def out_root(version):
@@ -149,7 +172,7 @@ def make_batch(scans, balls, cfg, rng, batch):
         reach = 2 * np.maximum(scan.nodules[:, 3], 3.0)[:, None]      # a centre just outside still shapes the bump
         inside = np.where(np.all((centres >= -reach) & (centres < n + reach), axis=1))[0][:cfg["max_balls"]]
         for j, i in enumerate(inside):
-            out[b, j] = [*centres[i], scan.nodules[i, 3]]
+            out[b, j] = [*centres[i], scan.nodules[i, 3] * cfg["label_rscale"]]   # the target radius (x1.0 unless set)
     return img, ign, out
 
 
@@ -375,12 +398,13 @@ def loss_of_batch(net, batch, cfg, rng):
     return heat_loss(heat, heat_t, pos, wh) + regression(size, off, co, ro, valid, cell, cfg)
 
 
-def train_net(scans, cfg, seed, tag, partial=None, fingerprint=None, stop_at=None):
+def train_net(scans, cfg, seed, tag, partial=None, fingerprint=None, stop_at=None, led=None, fold=None):
     """Train a fresh net on `scans`; returns (net, seconds, peak card GB, seconds per step).
 
     With `partial` (a path) and `fingerprint`, a partial checkpoint is saved there every save_every steps and at
     `stop_at`, and a partial with the same fingerprint is continued from its next step. `stop_at` ends the run early
-    (the selftest's stop-and-resume)."""
+    (the selftest's stop-and-resume). With `led` (the ledger run), the loss and learning rate at each log line go
+    into its curves, prefixed `fold<k>.` when `fold` is given, since one run trains several folds."""
     torch.manual_seed(seed)
     net = build(cfg).train()
     opt = torch.optim.AdamW(net.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"],
@@ -406,12 +430,15 @@ def train_net(scans, cfg, seed, tag, partial=None, fingerprint=None, stop_at=Non
     running, seen, step = 0.0, 0, start
     try:
         for step in range(start + 1, cfg["steps"] + 1):
-            loss = loss_of_batch(net, feed.next(), cfg, np.random.default_rng([seed, 1, step]))
+            batch = feed.next()
+            loss = loss_of_batch(net, batch, cfg, np.random.default_rng([seed, 1, step]))
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), cfg["clip"])
             opt.step()
             sched.step()
+            if led is not None:
+                led.items(len(batch), "cubes")
             running = running + loss.detach()
             seen += 1
             if step % SYNC_EVERY == 0 or step == cfg["steps"]:
@@ -424,6 +451,10 @@ def train_net(scans, cfg, seed, tag, partial=None, fingerprint=None, stop_at=Non
                 print("  %s step %d of %d, loss %.4f, %.1f s per 100 steps, using %.0f%% of the card"
                       % (tag, step, cfg["steps"], running / seen, 100 * (now - log_t) / seen, 100 * pace.used()),
                       flush=True)
+                if led is not None:
+                    pre = "" if fold is None else "fold%d." % fold
+                    led.point(pre + "train.loss@step", step, running / seen)
+                    led.point(pre + "lr", step, opt.param_groups[0]["lr"])
                 log_t, running, seen = now, 0.0, 0
             if partial and (step % cfg["save_every"] == 0 or step == stop_at) and step < cfg["steps"]:
                 peak_now = max(prior_peak, torch.cuda.max_memory_allocated() / 2 ** 30) if DEV.type == "cuda" else float("nan")
@@ -511,6 +542,7 @@ def heat_logit(net, scan, cfg):
     full = [max(s + s % 2, n) for s in shape]
     x = torch.zeros(full, dtype=torch.uint8, device=DEV)
     x[:shape[0], :shape[1], :shape[2]] = torch.from_numpy(vol).to(DEV)
+    flips = [d for r in range(4) for d in itertools.combinations((2, 3, 4), r)] if cfg.get("tta") else [()]
     corners = [(a, b, c) for a in even_starts(full[0], n, cfg["overlap"])
                for b in even_starts(full[1], n, cfg["overlap"]) for c in even_starts(full[2], n, cfg["overlap"])]
     cells = [f // 2 for f in full]
@@ -520,9 +552,17 @@ def heat_logit(net, scan, cfg):
     for i in range(0, len(corners), cfg["read_batch"]):
         group = corners[i:i + cfg["read_batch"]]
         win = torch.stack([x[a:a + n, b:b + n, c:c + n] for a, b, c in group])[:, None].float() / 255.0
-        with torch.autocast(DEV.type, dtype=torch.bfloat16, enabled=DEV.type == "cuda"):
-            h, s, o = net(win)
-        out = torch.cat([h.float(), s.float(), o.float()], 1)
+        outs = []
+        for fl in flips:
+            with torch.autocast(DEV.type, dtype=torch.bfloat16, enabled=DEV.type == "cuda"):
+                h, s, o = net(win.flip(fl) if fl else win)
+            out1 = torch.cat([h.float(), s.float(), o.float()], 1)
+            if fl:                       # the stride-2 cell grid mirrors cleanly; a flipped axis negates its offset channel
+                out1 = out1.flip(fl)
+                for d in fl:
+                    out1[:, d] = -out1[:, d]
+            outs.append(out1)
+        out = torch.stack(outs).mean(0) if len(outs) > 1 else outs[0]
         for (a, b, c), zw in zip(group, out):
             sl = (slice(a // 2, a // 2 + g), slice(b // 2, b // 2 + g), slice(c // 2, c // 2 + g))
             acc[(slice(None), *sl)] += zw * bell
@@ -569,9 +609,9 @@ def load_blobs():
     return {uid: g for uid, g in b.groupby("seriesuid")}
 
 
-def fingerprint_of(version, cfg, folds_of):
+def fingerprint_of(version, cfg, folds_of, labels=None):
     fp = {"version": version, "design": "one-pass centre heatmap",
-          "cfg": {k: v for k, v in cfg.items() if k not in NOT_TRAINING},
+          "cfg": {k: v for k, v in cfg.items() if k not in NOT_TRAINING and not (k == "label_rscale" and v == 1.0)},
           "scan_cfg": {k: nodule.CFG[k] for k in ("min_radius_mm", "max_radius_mm", "excluded_min_radius_mm",
                                                   "excluded_margin_mm")},
           "cube": nodule.CUBE,
@@ -579,7 +619,63 @@ def fingerprint_of(version, cfg, folds_of):
           "annotations_sha256": nodule.sha(os.path.join(nodule.LUNA_DIR, "annotations.csv")),
           "excluded_sha256": nodule.sha(os.path.join(nodule.LUNA_DIR, "evaluationScript", "annotations",
                                                      "annotations_excluded.csv"))}
+    if labels:                                            # single-reader labels (idea 196); absent otherwise, so no older fingerprint changes
+        fp["labels"] = {n: nodule.sha(os.path.join(labels, n)) for n in LABEL_FILES}
     return json.loads(json.dumps(fp, sort_keys=True, default=str))
+
+
+# The one-hour rule (owner, 2026-10-11 12:50; "The one-hour probe" in docs/efficiency/README.md in the CrAInium). A det fold trains in
+# 25 to 37 minutes (ledger nodule-det: 1,533 and 2,198 s a fold) and its held-out scans read in about 8, so the hour
+# holds a whole first fold: `train --kill-ref V` reads the first fold it trains, scores that fold's held-out scans and
+# judges the score against version V's read of the same fold (fold<k>_candidates.csv); behind by more than
+# --kill-margin, the run stops before its next fold. The judge is the fold's CPM by default (--kill-metric reach for
+# the share of nodules in the top 100). A curve drawn during training on a few held-out scans was drafted and
+# dropped (2026-10-12): two scans hold about three nodules, and reach in the top 100 is 99 of 100 for every version so
+# far, so no such curve tells two recipes apart.
+def fold_score(cand, fold, folds_of, ann, exc):
+    """Fold `fold`'s CPM and reach (nodules in the candidate list, of 100) from a candidates frame."""
+    uids = [u for u, f in folds_of.items() if f == fold]
+    res = froc.score(cand[cand.seriesuid.isin(uids)], ann, exc, uids, boot=0)
+    return {"cpm": float(res["cpm"]), "reach": 100.0 * res["tp"] / max(res["n_nodules"], 1),
+            "nodules": int(res["n_nodules"])}
+
+
+def kill_reference(kill, fold, scans_hash, cfg):
+    """Version kill["ref"]'s read of fold `fold` (its candidates frame), the line the run's first fold is judged
+    against; None with no kill line. Refused before any training when the two are not like for like: V has no read
+    of the fold, trained it on other scans, or read it with other reading settings (READ_KEYS)."""
+    if not kill:
+        return None
+    d = out_root(kill["ref"])
+    files = [os.path.join(d, n) for n in ("fold%d_candidates.csv" % fold, "fold%d.pt" % fold, "meta.json")]
+    for p in files:
+        if not os.path.exists(p):
+            raise SystemExit("--kill-ref %d has no %s for fold %d: train and read that fold first"
+                             % (kill["ref"], os.path.basename(p), fold))
+    if torch.load(files[1], map_location="cpu", weights_only=False)["fingerprint"].get("scans") != scans_hash:
+        raise SystemExit("--kill-ref %d trained fold %d on other scans: not like for like" % (kill["ref"], fold))
+    with open(files[2], encoding="utf-8") as f:
+        was = json.load(f).get("cfg", {})
+    wrong = ["%s %r (this run %r)" % (k, was.get(k), cfg[k]) for k in READ_KEYS if was.get(k) != cfg[k]]
+    if wrong:
+        raise SystemExit("--kill-ref %d read fold %d with other reading settings, %s: not like for like"
+                         % (kill["ref"], fold, ", ".join(wrong)))
+    return pd.read_csv(files[0], dtype={"seriesuid": str})
+
+
+def judge_fold(kill, ref_cand, cand, fold, folds_of, ann, exc, led):
+    """The kill line's verdict on fold `fold`: its score against version kill["ref"]'s read of the same fold. Behind
+    by more than the margin, the run stops here; the margin goes to `led` either way (positive is ahead)."""
+    m = kill["metric"]
+    ref, mine = fold_score(ref_cand, fold, folds_of, ann, exc), fold_score(cand, fold, folds_of, ann, exc)
+    bar = ref[m] - kill["margin"]
+    said = ("fold %d: %s %.4f (reach %.1f of 100 of %d nodules), against %.4f (version %d's %.4f, less %g)"
+            % (fold, m, mine[m], mine["reach"], mine["nodules"], bar, kill["ref"], ref[m], kill["margin"]))
+    if led is not None:
+        led.number("kill_line_margin", mine[m] - bar)
+    if mine[m] < bar:
+        raise SystemExit("KILLED by its kill line: " + said)
+    print("kill line passed: " + said, flush=True)
 
 
 def train(a):
@@ -588,20 +684,23 @@ def train(a):
     cfg = nodule.with_settings(CFG, a.set)
     if a.steps:
         cfg["steps"] = a.steps
+    kill = None if a.kill_ref is None else {"ref": a.kill_ref, "margin": a.kill_margin, "metric": a.kill_metric}
     folds_of, missing = nodule.scan_folds(False)
     if missing:
         print("WARNING: %d of LUNA16's scans have no prepared box and are left out" % len(missing), flush=True)
-    ann, exc = nodule.reference()
+    ann, exc = reference_of(a)
+    keep = labelled_scans(a)
     run_folds = a.folds if a.folds else list(range(5))
     scans = {u: nodule.Scan(u, ann, exc, nodule.CFG) for u in folds_of}
     out = out_root(a.version)
     os.makedirs(out, exist_ok=True)
-    fingerprint = fingerprint_of(a.version, cfg, folds_of)
+    fingerprint = fingerprint_of(a.version, cfg, folds_of, getattr(a, "labels", None))
+    ref_cand = kill_reference(kill, run_folds[0], fingerprint["scans"], cfg)    # refused before any training
     secs = {}
     with ledger.run("nodule-det", "det v%d 5-fold train" % a.version) as led:
         led.settings_from({"cfg": cfg, "folds": run_folds})
         for k in run_folds:
-            mine = [scans[u] for u, f in folds_of.items() if f != k]
+            mine = [scans[u] for u, f in folds_of.items() if f != k and (keep is None or u in keep)]
             print("fold %d: %d training scans" % (k, len(mine)), flush=True)
             path = os.path.join(out, "fold%d.pt" % k)
             partial = os.path.join(out, "fold%d.partial.pt" % k)
@@ -611,8 +710,12 @@ def train(a):
                 secs[k] = ck["seconds"]
                 print("fold %d: checkpoint found at %s (no training)" % (k, path), flush=True)
                 del ck
+                if ref_cand is not None and k == run_folds[0]:
+                    cand = read_fold(out, k, cfg, folds_of, ann, exc, load_blobs(), fingerprint["scans"])
+                    judge_fold(kill, ref_cand, cand, k, folds_of, ann, exc, led)
                 continue
-            net, secs[k], peak, _ = train_net(mine, cfg, 1000 * int(cfg["seed"]) + k + 1, "fold %d" % k, partial, fp)
+            net, secs[k], peak, _ = train_net(mine, cfg, 1000 * int(cfg["seed"]) + k + 1, "fold %d" % k, partial, fp,
+                                              led=led, fold=k)
             torch.save({"state": net.state_dict(), "cfg": cfg, "fingerprint": fp, "seconds": secs[k],
                         "peak_gb": peak}, path)
             if os.path.exists(partial):
@@ -620,8 +723,42 @@ def train(a):
             del net
             if DEV.type == "cuda":
                 torch.cuda.empty_cache()
+            if ref_cand is not None and k == run_folds[0]:
+                cand = read_fold(out, k, cfg, folds_of, ann, exc, load_blobs(), fingerprint["scans"])
+                judge_fold(kill, ref_cand, cand, k, folds_of, ann, exc, led)
         led.number("train_seconds_per_fold", float(np.mean(list(secs.values()))), "s")
     return 0
+
+
+def read_fold(out, k, cfg, folds_of, ann, exc, blobs, scans_hash):
+    """Read fold `k`'s held-out scans with the fold's net (out/fold<k>.pt): its candidates, diameters and blob heat
+    to out/fold<k>_*.csv. Returns the candidates frame."""
+    ck = torch.load(os.path.join(out, "fold%d.pt" % k), map_location=DEV, weights_only=False)
+    assert ck["fingerprint"]["fold"] == k and ck["fingerprint"]["scans"] == scans_hash, \
+        "fold%d.pt was trained for another fold or another scan set" % k
+    net = build(ck["cfg"])
+    net.load_state_dict(ck["state"])
+    del ck
+    held = [nodule.Scan(u, ann, exc, nodule.CFG) for u, f in folds_of.items() if f == k]
+    cands, diams, blob_frames, secs = [], [], [], []
+    for scan in held:
+        frame, diam, bh, s = read_scan(net, scan, cfg, blobs.get(scan.uid))
+        cands.append(frame)
+        diams.append(diam)
+        if bh is not None:
+            blob_frames.append(bh)
+        secs.append(s)
+    cand = pd.concat(cands, ignore_index=True)
+    cand.to_csv(os.path.join(out, "fold%d_candidates.csv" % k), index=False)
+    pd.concat(diams, ignore_index=True).to_csv(os.path.join(out, "fold%d_diameters.csv" % k), index=False)
+    if blob_frames:
+        pd.concat(blob_frames, ignore_index=True).to_csv(os.path.join(out, "fold%d_blob_heat.csv" % k), index=False)
+    print("  fold %d: read %d scans, %.1f s a scan" % (k, len(held), float(np.mean(secs)) if secs else 0.0),
+          flush=True)
+    del net
+    if DEV.type == "cuda":
+        torch.cuda.empty_cache()
+    return cand
 
 
 def read(a):
@@ -629,7 +766,7 @@ def read(a):
     limit_card()
     cfg = nodule.with_settings(CFG, a.set)
     folds_of, _ = nodule.scan_folds(False)
-    ann, exc = nodule.reference()
+    ann, exc = reference_of(a)
     out = out_root(a.version)
     blobs = load_blobs()
     run_folds = a.folds if a.folds else list(range(5))
@@ -637,31 +774,7 @@ def read(a):
     with ledger.run("nodule-det", "det v%d read" % a.version) as led:
         led.settings_from({"cfg": cfg, "folds": run_folds})
         for k in run_folds:
-            ck = torch.load(os.path.join(out, "fold%d.pt" % k), map_location=DEV, weights_only=False)
-            assert ck["fingerprint"]["fold"] == k and ck["fingerprint"]["scans"] == scans_hash, \
-                "fold%d.pt was trained for another fold or another scan set" % k
-            net = build(ck["cfg"])
-            net.load_state_dict(ck["state"])
-            del ck
-            held = [nodule.Scan(u, ann, exc, nodule.CFG) for u, f in folds_of.items() if f == k]
-            cands, diams, blob_frames, secs = [], [], [], []
-            for scan in held:
-                frame, diam, bh, s = read_scan(net, scan, cfg, blobs.get(scan.uid))
-                cands.append(frame)
-                diams.append(diam)
-                if bh is not None:
-                    blob_frames.append(bh)
-                secs.append(s)
-            pd.concat(cands, ignore_index=True).to_csv(os.path.join(out, "fold%d_candidates.csv" % k), index=False)
-            pd.concat(diams, ignore_index=True).to_csv(os.path.join(out, "fold%d_diameters.csv" % k), index=False)
-            if blob_frames:
-                pd.concat(blob_frames, ignore_index=True).to_csv(os.path.join(out, "fold%d_blob_heat.csv" % k),
-                                                                 index=False)
-            print("  fold %d: read %d scans, %.1f s a scan" % (k, len(held), float(np.mean(secs)) if secs else 0.0),
-                  flush=True)
-            del net
-            if DEV.type == "cuda":
-                torch.cuda.empty_cache()
+            read_fold(out, k, cfg, folds_of, ann, exc, blobs, scans_hash)
         present = list(run_folds)                           # only the folds read in this call, never an older fold's file
         cand = pd.concat([pd.read_csv(os.path.join(out, "fold%d_candidates.csv" % k), dtype={"seriesuid": str})
                           .assign(fold=k) for k in present], ignore_index=True)
@@ -858,6 +971,101 @@ def check_heat_index():
     print("heat index: a cell's centre, its 3x3x3 maximum and the edge clip agree")
 
 
+def check_label_radius():
+    """The training target's radius (CPU only): at the default label_rscale 1.0 the balls make_batch hands the target
+    are the nodules' own radii, byte for byte; at 0.6 they are 0.6 of them, and the heat built from them is smaller."""
+    tmp = tempfile.mkdtemp(prefix="label-rscale-")
+    keep = nodule.CUBE
+    nodule.CUBE = 32
+    try:
+        vol = np.zeros((48, 48, 48), np.uint8)
+        path = os.path.join(tmp, "box.npy")
+        np.save(path, vol)
+        box = Box("label-rscale-box", path, (48, 48, 48), [[24, 24, 24, 6.0]])
+        balls = ball_list([box])
+        cfg = dict(CFG)
+
+        def radii(rs):
+            img, ign, out = make_batch([box], balls, dict(cfg, label_rscale=rs), np.random.default_rng(0), 1)
+            return out
+
+        out1 = radii(1.0)
+        nod = box.nodules[:, 3].astype(np.float32)
+        got = out1[0, 0, 3:4]
+        assert got.tobytes() == nod.tobytes(), "default radius %r differs from the nodule's %r" % (got, nod)
+        out06 = radii(0.6)
+        assert np.isclose(out06[0, 0, 3], 0.6 * 6.0), "0.6 radius %g" % out06[0, 0, 3]
+        g = 16
+        co = torch.tensor([[[out1[0, 0, 0], out1[0, 0, 1], out1[0, 0, 2]]]], dtype=torch.float32)
+        valid = torch.ones(1, 1, dtype=torch.bool)
+        ro1 = torch.tensor([[out1[0, 0, 3]]], dtype=torch.float32)
+        ro06 = torch.tensor([[out06[0, 0, 3]]], dtype=torch.float32)
+        h1, _, _ = targets(co, ro1, valid, dict(cfg, sigma_min=0.5), g)
+        h06, _, _ = targets(co, ro06, valid, dict(cfg, sigma_min=0.5), g)
+        assert float(h06.sum()) < float(h1.sum()), "0.6 heat %g not below default %g" % (float(h06.sum()), float(h1.sum()))
+        print("label radius: default target radius is the nodule's own (bytes equal); 0.6 gives %.2f mm and a smaller heat "
+              "(sum %.2f against %.2f)" % (out06[0, 0, 3], float(h06.sum()), float(h1.sum())))
+    finally:
+        nodule.CUBE = keep
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def kill_checks(tmp, frame, ann, cfg):
+    """The kill line on the processor, from the synthetic box's own read: a run level with its reference passes with
+    the margin recorded, one that finds none of the nodules is killed, and a reference with no read of the fold,
+    trained on other scans or read with other settings is refused."""
+    uid = frame.seriesuid.iloc[0]
+    folds_of, exc = {uid: 0}, ann.iloc[:0]
+    was_root = globals()["out_root"]
+    globals()["out_root"] = lambda version: os.path.join(tmp, "det-v%d" % version)
+
+    class Led:
+        def __init__(self):
+            self.got = {}
+
+        def number(self, key, value, *rest):
+            self.got[key] = value
+            return self
+
+    def reference(version, scans="h", read=None, files=("cand", "net", "meta")):
+        d = out_root(version)
+        os.makedirs(d, exist_ok=True)
+        if "cand" in files:
+            frame.to_csv(os.path.join(d, "fold0_candidates.csv"), index=False)
+        if "net" in files:
+            torch.save({"fingerprint": {"fold": 0, "scans": scans}}, os.path.join(d, "fold0.pt"))
+        if "meta" in files:
+            with open(os.path.join(d, "meta.json"), "w", encoding="utf-8") as f:
+                json.dump({"cfg": {**cfg, **(read or {})}}, f)
+    try:
+        kill = {"ref": 61, "margin": 0.01, "metric": "cpm"}
+        reference(61)
+        ref = kill_reference(kill, 0, "h", cfg)
+        led = Led()
+        judge_fold(kill, ref, frame, 0, folds_of, ann, exc, led)
+        assert abs(led.got["kill_line_margin"] - 0.01) < 1e-9, led.got
+        missed = frame.assign(coordX=frame.coordX + 1000.0)      # every candidate far outside the box
+        led = Led()
+        try:
+            judge_fold(dict(kill, margin=0.0), ref, missed, 0, folds_of, ann, exc, led)
+            raise AssertionError("a fold that finds no nodule was not killed")
+        except SystemExit as e:
+            assert "KILLED by its kill line" in str(e) and led.got["kill_line_margin"] < 0, (str(e), led.got)
+        reference(62, scans="other")
+        reference(63, read={"top": cfg["top"] + 1})
+        reference(64, files=("net", "meta"))
+        for v, want in ((62, "other scans"), (63, "other reading settings"), (64, "no fold0_candidates.csv")):
+            try:
+                kill_reference(dict(kill, ref=v), 0, "h", cfg)
+            except SystemExit as e:
+                assert want in str(e), (v, str(e))
+                continue
+            raise AssertionError("--kill-ref %d was not refused" % v)
+    finally:
+        globals()["out_root"] = was_root
+    print("kill line: level passes with its margin, a fold that finds nothing is killed, three refusals")
+
+
 def selftest(a):
     """On the processor, in a few minutes: check the warp's geometry; train a tiny net on a synthetic box with three
     painted balls for 500 steps (two worker processes), check that its read finds all three centres within their
@@ -869,6 +1077,7 @@ def selftest(a):
     try:
         check_warp()
         check_heat_index()
+        check_label_radius()
         rng = np.random.default_rng(0)
         vol = np.clip(rng.normal(40, 6, (64, 64, 64)), 0, 255).astype(np.uint8)
         centres = [(16, 20, 22), (44, 30, 40), (30, 50, 16)]
@@ -901,6 +1110,7 @@ def selftest(a):
         res = froc.score(cand, ann, ann.iloc[:0], [box.uid])
         assert res["tp"] == 3, res
         print("froc: %d of 3 found, CPM %.3f, %d candidates, read in %.1f s" % (res["tp"], res["cpm"], len(frame), secs))
+        kill_checks(tmp, frame, ann, cfg)
     finally:
         nodule.CUBE = keep
         shutil.rmtree(tmp, ignore_errors=True)
@@ -916,8 +1126,15 @@ def main():
         p.add_argument("--version", type=int, required=True)
         p.add_argument("--folds", type=int, nargs="+")
         p.add_argument("--set", action="append", default=[], help="key=<json>: %s" % ", ".join(sorted(CFG)))
+        p.add_argument("--labels", help="a folder from single_reader.py build: teach and read against one LIDC reader's "
+                                        "marks instead of LUNA16's list (idea 196)")
         if name == "train":
             p.add_argument("--steps", type=int)
+            p.add_argument("--kill-ref", type=int, default=None,
+                           help="the one-hour rule: judge the first fold trained against this version's read of it")
+            p.add_argument("--kill-margin", type=float, default=0.0, help="how far behind the reference may be")
+            p.add_argument("--kill-metric", choices=("cpm", "reach"), default="cpm",
+                           help="the fold's score the kill line judges (default cpm)")
     b = sub.add_parser("bench")
     b.add_argument("--set", action="append", default=[], help="key=<json>: %s" % ", ".join(sorted(CFG)))
     b.add_argument("--nodule-v2", action="store_true", help="time nodule.py's v2 step instead")

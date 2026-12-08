@@ -17,7 +17,8 @@ probabilities.
 
     python modalities/ct/eval/nodule_fpr.py rescore --version M (--stage1 N | --stage1-file F) [--tag T]
         [--hard N | --hard-file F] [--extra-nlst BLOBS --extra-nlst-hard TOP] [--ten] [--skip-v2]
-        [--folds ...] [--steps S] [--set key=value]
+        [--folds ...] [--steps S] [--set key=value] [--kill-ref V [--kill-margin M] [--kill-list stage2|combined]
+        [--kill-step S]]
     python modalities/ct/eval/nodule_fpr.py smoke [--set key=value]   (e.g. --set context=2 --set zoom=0.2)
     python modalities/ct/eval/nodule_fpr.py selftest   (processor only: tta_top's picker, scoring, fingerprint, stamp, mid-fold resume)
 
@@ -29,6 +30,13 @@ The lung finder's encoder. `--set arch="det"` makes stage 2's net the lung finde
 four levels) with the classifier's head, and `--set init_det=N` starts each fold's encoder from det-vN's net of the
 same fold. Both are allowed only at windows 1, context 1, mirror 0 and paste 0; the defaults ("classifier", 0) change
 nothing.
+
+The learning curve. Every fold's training looks at a fixed, seeded probe of its held-out stage-2 places every
+CURVE_EVERY steps (every positive and up to CURVE_ROWS negatives; the AUC of p2) and keeps the points in
+fold<k>.curve.json beside the fold's checkpoint. `--kill-ref V --kill-step S` is the one-hour rule on that curve:
+the fold stops at its first look at or after step S when that look is behind version V's (its finished curve when
+the recipe starts from another net, else V's look at the same step), by more than --kill-margin. Without --kill-step,
+--kill-ref keeps its CPM rule above.
 """
 import argparse
 import hashlib
@@ -48,6 +56,7 @@ import numpy as np
 import pandas as pd
 import torch
 from scipy.ndimage import affine_transform
+from scipy.stats import rankdata
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -70,8 +79,15 @@ CFG = {
     "excluded_min_radius_mm": 3.0, "excluded_margin_mm": 2.0, "brightness": 0.05,
     "seed": 0, "log_every": 200, "queue": 3, "threads": 6,
     "windows": 1, "tta": 1, "tta_top": 0, "context": 1, "zoom": 0.0,
-    "norm": "group", "mirror": 0, "paste": 0.0, "init_from": "", "arch": "classifier", "init_det": 0,
+    "norm": "group", "mirror": 0, "paste": 0.0, "init_from": "", "arch": "classifier", "init_det": 0, "heat": 0,
 }
+# `heat` 1 (idea 8): the detector's own heat map is one more input channel. Per scan, nodule_det.heat_logit's heatmap logit
+# (det-v1, each scan read by the fold net that never trained on it), clipped to [HEAT_LO, HEAT_HI], scaled to uint8, repeated
+# 2x per axis onto the 1 mm grid and cached as <work>/heat/<uid>.npy (`heatcache`, resumable). cube_of appends the same crop
+# of it as the last channel (the same jitter, flips and turns as the cube), so channels_of gains 1. Needs windows 1, no paste,
+# arch classifier. At the default 0 nothing is read, and fingerprint_cfg leaves `heat` out, so saved nets resume.
+HEAT_LO, HEAT_HI = -8.0, 8.0
+
 # `arch` "det" (bar 141): the net is nodule_det.Det's encoder (stem, e1, d2, e2, d3, e3, d4, e4, the same module names,
 # so a det checkpoint's tensors load by name, widths nodule_det's) with Classifier's head. It needs windows 1, context 1,
 # mirror 0, paste 0, norm "group" (norm means nothing for it: the encoder is BatchNorm throughout) and no init_from.
@@ -213,14 +229,18 @@ def build_training_data(annotations, excluded, candidates_v2, train_uids, cfg, h
 
 # ---- crops --------------------------------------------------------------------------------------
 
-def crop_of(scan, centre, size=CUBE, flip=False):
+def heat_path(uid):
+    return os.path.join(paths.WORK, "heat", uid + ".npy")
+
+
+def crop_of(scan, centre, size=CUBE, flip=False, path=None):
     """`size` mm cube (size^3 voxels uint8, 48 unless asked) centred on world coordinates, padded with 0 outside;
-    `flip` turns it along x (the last axis) as it is read."""
-    img = _crop_of(scan, centre, size)
+    `flip` turns it along x (the last axis) as it is read; `path` reads another volume on the scan's grid (the heat)."""
+    img = _crop_of(scan, centre, size, path)
     return img[..., ::-1] if flip else img
 
 
-def _crop_of(scan, centre, size):
+def _crop_of(scan, centre, size, path=None):
     meta = scan.meta
     c_voxel = lp.world_to_voxel(meta, np.array([centre]).reshape(1, 3))[0]
     start_voxel = np.rint(c_voxel).astype(int) - size // 2
@@ -234,7 +254,7 @@ def _crop_of(scan, centre, size):
         src_slices.append(slice(a, b))
         dst_slices.append(slice(a - s, b - s))
 
-    vol = np.load(scan.path, mmap_mode="r")
+    vol = np.load(path or scan.path, mmap_mode="r")
     img[tuple(dst_slices)] = vol[tuple(src_slices)]
     return img
 
@@ -289,25 +309,28 @@ def mirror_centre(scan, centre):
     return lp.voxel_to_world(scan.meta, v)
 
 
-def cube_of(scan, centre, context=1, s=None, mirror=0):
+def cube_of(scan, centre, context=1, s=None, mirror=0, heat=0):
     """(context, 48, 48, 48) uint8: the 48 mm cube, then at context 2 the 96 mm cube around the same centre at
     2 mm a voxel. `s` (training only) resamples every channel about the centre by that factor; the larger reads
     leave a margin so the resampled cube never runs short of voxels. `mirror` 1 appends the twin's channels
-    (same reads at the mirrored centre, flipped along x), so (context x (1 + mirror), 48, 48, 48)."""
+    (same reads at the mirrored centre, flipped along x), so (context x (1 + mirror), 48, 48, 48). `heat` 1 appends the
+    scan's cached heat crop (same centre and `s`, unflipped) as the last channel."""
     cube = _cube_at(scan, centre, context, s, False)
-    if not mirror:
-        return cube
-    return np.concatenate([cube, _cube_at(scan, mirror_centre(scan, centre), context, s, True)])
+    if mirror:
+        cube = np.concatenate([cube, _cube_at(scan, mirror_centre(scan, centre), context, s, True)])
+    if heat:
+        cube = np.concatenate([cube, _cube_at(scan, centre, 1, s, False, getattr(scan, "heat_file", None) or heat_path(scan.uid))])
+    return cube
 
 
-def _cube_at(scan, centre, context, s, flip):
+def _cube_at(scan, centre, context, s, flip, path=None):
     if s is None:
-        cubes = [crop_of(scan, centre, flip=flip)]
+        cubes = [crop_of(scan, centre, flip=flip, path=path)]
         if context == 2:
             cubes.append(pool2(crop_of(scan, centre, 2 * CUBE, flip)))
         return np.stack(cubes)
     reach = math.ceil(CUBE / 2 * max(s, 1 / s) + 2)         # voxels from the centre the resampling can read
-    cubes = [zoomed(crop_of(scan, centre, 2 * reach, flip), s)]
+    cubes = [zoomed(crop_of(scan, centre, 2 * reach, flip, path), s)]
     if context == 2:                                        # the 2 mm read has `reach` voxels each side once pooled
         cubes.append(zoomed(pool2(crop_of(scan, centre, 4 * reach, flip)), s))
     return np.stack(cubes)
@@ -385,10 +408,11 @@ class Sampler:
         # ran 3x slower than one thread (work/fpr_io.py)
         context, zoom = int(self.cfg.get("context", 1)), float(self.cfg.get("zoom", 0.0))
         mirror = int(self.cfg.get("mirror", 0))
+        heat = int(self.cfg.get("heat", 0))
         paste = float(self.cfg.get("paste", 0.0))
         try:
             while not self.stop.is_set():
-                imgs = np.empty((self.batch, context * (1 + mirror), CUBE, CUBE, CUBE), np.uint8)
+                imgs = np.empty((self.batch, context * (1 + mirror) + heat, CUBE, CUBE, CUBE), np.uint8)
                 labels = np.empty(self.batch, np.float32)
 
                 for b in range(self.batch):
@@ -426,7 +450,7 @@ class Sampler:
                     s = math.exp(rng.uniform(-zoom, zoom)) if zoom else None   # no draw at the default
                     # the twin (mirror) is read at the mirror of the jittered centre, same s, then flipped and
                     # augmented with the cube
-                    imgs[b] = self.augment(cube_of(scan, np.array([x, y, z]) + jitter, context, s, mirror), rng)
+                    imgs[b] = self.augment(cube_of(scan, np.array([x, y, z]) + jitter, context, s, mirror, heat), rng)
                     labels[b] = label
 
                 out, labels = torch.from_numpy(imgs), torch.from_numpy(labels)
@@ -483,7 +507,7 @@ class Feed:
 
 def net_input(u8, c_in):
     """The net's input from uint8 cubes (n, context, D, H, W): float32 (n, c_in, D, H, W), on the cubes' device.
-    Every raw channel (the twin's too) is expanded the same way, so c_in is context x windows x (1 + mirror)."""
+    Every raw channel (the twin's too) is expanded the same way, so c_in is context x windows x (1 + mirror) (+ the heat channel, which heat needs windows 1 for: no expansion)."""
     base = u8.float() / 255.0
     if c_in == u8.shape[1]:
         return base
@@ -496,7 +520,7 @@ def fingerprint_cfg(cfg):
     `norm` at "group", as before those settings existed, and never `tta` or `tta_top`, which change only how a
     trained net is read."""
     default = {"windows": 1, "context": 1, "zoom": 0.0, "norm": "group", "mirror": 0, "paste": 0.0, "init_from": "",
-               "arch": "classifier", "init_det": 0}
+               "arch": "classifier", "init_det": 0, "heat": 0}
     out = {k: v for k, v in cfg.items()
            if k not in ("tta", "tta_top") and not (k in default and v == default[k])}
     if cfg.get("init_from"):
@@ -605,6 +629,10 @@ def check_arch(cfg):
         raise SystemExit("init_det must be 0 or a det version above 0, got %r" % (n,))
     if n and arch != "det":
         raise SystemExit("init_det needs arch det")
+    if cfg.get("heat", 0) not in (0, 1):
+        raise SystemExit("heat must be 0 or 1, got %r" % (cfg.get("heat"),))
+    if cfg.get("heat", 0) and (arch == "det" or cfg.get("windows", 1) != 1 or cfg.get("paste", 0.0) != 0):
+        raise SystemExit("heat 1 needs arch classifier, windows 1 and paste 0")
     if arch == "det":
         wrong = [k for k, v in (("windows", 1), ("context", 1), ("mirror", 0), ("paste", 0.0), ("norm", "group"),
                                 ("init_from", "")) if cfg.get(k, v) != v]
@@ -668,8 +696,8 @@ def load_trunk(net, cfg):
 
 
 def channels_of(cfg):
-    """The net's input channels: context x windows x (1 + mirror)."""
-    return cfg.get("context", 1) * cfg.get("windows", 1) * (1 + int(cfg.get("mirror", 0)))
+    """The net's input channels: context x windows x (1 + mirror), plus the heat channel."""
+    return cfg.get("context", 1) * cfg.get("windows", 1) * (1 + int(cfg.get("mirror", 0))) + int(cfg.get("heat", 0))
 
 
 def lr_factor(step, cfg):
@@ -679,10 +707,69 @@ def lr_factor(step, cfg):
     return 0.5 * (1 + math.cos(math.pi * min(done, 1.0)))
 
 
+# The learning curve: a look at the fold's held-out places every CURVE_EVERY steps (and at the last step), on a probe
+# drawn once per fold with its own seed, so every run of the fold looks at the same places. Kept in fold<k>.curve.json
+# beside the checkpoint, never in the fingerprint or the checkpoint itself.
+CURVE_EVERY = 1000
+CURVE_ROWS = 512
+CURVE_SEED = 7
+
+
+def curve_probe(cand, fold):
+    """Fold `fold`'s probe: every positive stage-2 point of the fold, then negatives to CURVE_ROWS in all. Returns
+    (frame, sha256 of its csv): a curve is only compared with one that looked at the same sha."""
+    rows = cand[cand.fold == fold][["seriesuid", "coordX", "coordY", "coordZ", "class"]].reset_index(drop=True)
+    pos, neg = rows[rows["class"] == 1], rows[rows["class"] != 1]
+    keep = np.random.default_rng([CURVE_SEED, fold]).permutation(len(neg))[:max(CURVE_ROWS - len(pos), 0)]
+    probe = pd.concat([pos, neg.iloc[np.sort(keep)]]).reset_index(drop=True)
+    return probe, hashlib.sha256(probe.to_csv(index=False).encode()).hexdigest()
+
+
+def auc(scores, positive):
+    """The chance a positive outranks a negative (ties half); NaN when the probe holds one class only."""
+    n1 = int(positive.sum())
+    n0 = len(positive) - n1
+    if n1 == 0 or n0 == 0:
+        return float("nan")
+    ranks = rankdata(scores)
+    return float((ranks[positive].sum() - n1 * (n1 + 1) / 2) / (n1 * n0))
+
+
+def curve_look(net, held, probe, cfg):
+    """The fold's look: the AUC of stage 2 over the probe. Leaves the net in eval mode; train_net puts it back."""
+    p2, _ = score_points(net, held, probe, cfg["batch"], 1, cfg["context"], None, cfg["mirror"], cfg.get("heat", 0))
+    return auc(p2, probe["class"].to_numpy() == 1)
+
+
+def load_curve(path, sha, start):
+    """The curve points a fold's file holds at or before step `start` (a resume's own step). Empty when the file is
+    missing, unreadable or looked at other places; a point after `start` is trained again, so it is dropped."""
+    try:
+        with open(path) as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    if got.get("probe_sha256") != sha:
+        return []
+    return [p for p in got.get("curve", []) if p["step"] <= start]
+
+
+def save_curve(path, sha, steps, points):
+    """Write the curve file whole, through a temporary name, so a stop mid-write leaves the last good one."""
+    with open(path + ".tmp", "w") as fh:
+        json.dump({"probe_sha256": sha, "steps": steps, "curve": points}, fh)
+    os.replace(path + ".tmp", path)
+
+
 def train_net(scans, positives, negatives, cfg, seed, tag, hard_share=0.5, partial=None, fingerprint=None, then=None,
-              fold=None):
+              fold=None, curve=None, led=None, prefix=""):
     """Train a fresh net; returns (net, seconds, peak card GB). `fold` names the det-vN net that `init_det` starts
-    from (needed only then; a resumed partial loads its own state instead).
+    from (needed only then; a resumed partial loads its own state instead). `led` (the ledger run) gets the loss and
+    learning rate at each log line, under `prefix` (the caller's "fold<k>." when one run trains several folds).
+
+    `curve` = {"held", "probe", "sha", "path", "judge"} (rescore's): the fold's held-out scans, its probe and their
+    sha, the side file to keep the points in, and the kill line's judge (None when there is none). The points are
+    loaded from the file up to the resumed step, so a resumed fold's curve is whole. None changes nothing.
 
     With `partial` (a path) and `fingerprint`, a partial checkpoint is saved there every RAIDIOLOGY_SAVE_EVERY_S
     seconds (core.ckpt.Every, default 300; never on the last step), and a partial with the same fingerprint is
@@ -717,6 +804,7 @@ def train_net(scans, positives, negatives, cfg, seed, tag, hard_share=0.5, parti
     del ck
     if then is not None and start >= then[0]:
         positives, negatives, then = then[1], then[2], None
+    points = load_curve(curve["path"], curve["sha"], start) if curve else []
     sampler = Sampler(scans, positives, negatives, cfg, sampler_seed, cfg["batch"], hard_share)
     feed = Feed(sampler)
     pace = polite.Pace()
@@ -749,6 +837,8 @@ def train_net(scans, positives, negatives, cfg, seed, tag, hard_share=0.5, parti
         torch.nn.utils.clip_grad_norm_(net.parameters(), 12.0)
         opt.step()
         sched.step()
+        if led is not None:
+            led.items(n, "cubes")
 
         running = running + loss.detach()
         seen += 1
@@ -764,7 +854,18 @@ def train_net(scans, positives, negatives, cfg, seed, tag, hard_share=0.5, parti
             print("  %s step %d of %d, loss %.4f, %.1f s per 100 steps, using %.0f%% of the card"
                   % (tag, step, cfg["steps"], running / seen, 100 * (now - log_t) / seen, 100 * pace.used()),
                   flush=True)
+            if led is not None:
+                led.point(prefix + "train.loss@step", step, running / seen)
+                led.point(prefix + "lr", step, opt.param_groups[0]["lr"])
             log_t, running, seen = now, 0.0, 0
+        if curve is not None and (step % CURVE_EVERY == 0 or step == cfg["steps"]):
+            point = curve_look(net, curve["held"], curve["probe"], cfg)
+            net.train()
+            if point == point:                       # a probe of one class is passed over (NaN)
+                points.append({"step": step, "seconds": round(time.time() - t0, 1), "auc": point})
+                save_curve(curve["path"], curve["sha"], cfg["steps"], points)
+                if curve.get("judge"):
+                    curve["judge"](step, point, start)
         if partial and step < cfg["steps"] and save_due.due():
             peak_now = max(prior_peak, torch.cuda.max_memory_allocated() / 2 ** 30) if DEV.type == "cuda" else float("nan")
             ckpt.save_partial(partial, {"state": net.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
@@ -798,7 +899,7 @@ def scoring_peak():
 # fpr-v2's first scoring, at 64 crops, ran out of its 2.5 GB (2026-10-03, after scoring_peak was put
 # between this decorator and the function it belonged to).
 @torch.inference_mode()
-def score_points(net, scans, frame, batch=64, tta=1, context=1, waited=None, mirror=0):
+def score_points(net, scans, frame, batch=64, tta=1, context=1, waited=None, mirror=0, heat=0):
     """p2 for each row of `frame` (seriesuid, coordX/Y/Z), same order, the mean over the first `tta` of FLIPS;
     `context` and `mirror` are the net's (never zoomed here); returns (p2 array, crops a second). A list given as `waited`
     gets one number appended: the seconds the loop sat blocked on the reader thread."""
@@ -810,7 +911,7 @@ def score_points(net, scans, frame, batch=64, tta=1, context=1, waited=None, mir
     out = np.zeros(len(frame), np.float32)
 
     def read(i):
-        return np.stack([cube_of(scans[u], p, context, None, mirror) for u, p in zip(uids[i:i + batch], xyz[i:i + batch])])
+        return np.stack([cube_of(scans[u], p, context, None, mirror, heat) for u, p in zip(uids[i:i + batch], xyz[i:i + batch])])
 
     # the next batch is read from disk while the card scores this one
     reader = ThreadPoolExecutor(1)
@@ -846,21 +947,21 @@ def top_rows(uids, score, k):
     return np.sort(np.array(keep, np.int64))
 
 
-def score_frame(net, scans, frame, batch, tta, tta_top, context, mirror=0):
+def score_frame(net, scans, frame, batch, tta, tta_top, context, mirror=0, heat=0):
     """score_points for `rescore`, honouring `tta_top`: with tta above 1 and tta_top above 0, one single reading
     of every row, then the `tta`-way reading of each scan's top `tta_top` rows by it replaces theirs.
     Returns (p2, crops a second, info: n_top, single_s, multi_s, wait_s, total_s)."""
     t0, waited = time.time(), []
     if tta <= 1 or tta_top <= 0:
-        p2, _ = score_points(net, scans, frame, batch, tta, context, waited, mirror)
+        p2, _ = score_points(net, scans, frame, batch, tta, context, waited, mirror, heat)
         s = time.time() - t0
         return p2, len(frame) / max(s, 1e-9), {"n_top": 0, "single_s": s, "multi_s": 0.0, "wait_s": waited[0], "total_s": s}
-    p2, _ = score_points(net, scans, frame, batch, 1, context, waited, mirror)
+    p2, _ = score_points(net, scans, frame, batch, 1, context, waited, mirror, heat)
     t1 = time.time()
     idx = top_rows(frame.seriesuid.tolist(), p2, tta_top)
     p2 = p2.copy()
     if len(idx):
-        p2[idx], _ = score_points(net, scans, frame.iloc[idx].reset_index(drop=True), batch, tta, context, waited, mirror)
+        p2[idx], _ = score_points(net, scans, frame.iloc[idx].reset_index(drop=True), batch, tta, context, waited, mirror, heat)
     t2 = time.time()
     return p2, len(frame) / max(t2 - t0, 1e-9), {"n_top": len(idx), "single_s": t1 - t0, "multi_s": t2 - t1,
                                                  "wait_s": sum(waited), "total_s": t2 - t0}
@@ -888,6 +989,109 @@ def _saved_fingerprint(path):
         return None
 
 
+# The one-hour rule (owner, 2026-10-11 12:50; "The one-hour probe" in docs/efficiency/README.md in the CrAInium). A stage-2 fold
+# trains in 12 to 21 minutes (fpr-v14: 724 to 1,281 s a fold) and scores its held-out places in a few more, so the
+# hour holds a whole first fold: `rescore --kill-ref V` scores the first fold it runs and judges that fold's CPM
+# against version V's scored rows of the same fold (kept in V's fold<k>.pt); behind by more than --kill-margin, the
+# run stops before its next fold. The judge reads stage 2 alone (p2) by default, --kill-list combined for p1 * p2.
+def fold_cpm(rows, fold, folds_of, ann, exc, which):
+    """Fold `fold`'s CPM from scored stage-1 rows (seriesuid, coordX/Y/Z, p1, p2): p2 alone, or p1 * p2."""
+    uids = [u for u, f in folds_of.items() if f == fold]
+    rows = rows[rows.seriesuid.isin(uids)]
+    p = rows.p2 if which == "stage2" else rows.p1 * rows.p2
+    cand = rows[["seriesuid", "coordX", "coordY", "coordZ"]].assign(probability=p.values)
+    return float(froc.score(cand, ann, exc, uids, boot=0)["cpm"])
+
+
+def kill_reference(kill, fold, s1_stamp, ten):
+    """Version kill["ref"]'s scored rows of fold `fold`, the line the run's first fold is judged against; None with no
+    kill line. Refused before any training when the two are not like for like: V kept no scored rows for the fold (a
+    --tag or --skip-v2 run keeps none), scored other stage-1 places, or split the scans into other folds (--ten)."""
+    if not kill:
+        return None
+    path = os.path.join(out_root(kill["ref"]), "fold%d.pt" % fold)
+    if not os.path.exists(path):
+        raise SystemExit("--kill-ref %d has no fold %d (%s): rescore that fold first" % (kill["ref"], fold, path))
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    if "s1_rows" not in ck:
+        raise SystemExit("--kill-ref %d kept no scored rows for fold %d (a --tag or --skip-v2 run keeps none)"
+                         % (kill["ref"], fold))
+    if ck.get("stage1") != s1_stamp:
+        raise SystemExit("--kill-ref %d scored other stage-1 places for fold %d (%s, this run %s): not like for like"
+                         % (kill["ref"], fold, ck.get("stage1"), s1_stamp))
+    if bool(ck.get("fingerprint", {}).get("ten")) != bool(ten):
+        raise SystemExit("--kill-ref %d split the scans into other folds (--ten %s): not like for like"
+                         % (kill["ref"], bool(ck.get("fingerprint", {}).get("ten"))))
+    return pd.DataFrame(ck["s1_rows"])
+
+
+def judge_fold(kill, ref_rows, rows, fold, folds_of, ann, exc, led):
+    """The kill line's verdict on fold `fold`: its CPM against version kill["ref"]'s on the same fold. Behind by more
+    than the margin, the run stops here; the margin goes to `led` either way (positive is ahead)."""
+    which = kill["list"]
+    ref, mine = (fold_cpm(r, fold, folds_of, ann, exc, which) for r in (ref_rows, rows))
+    bar = ref - kill["margin"]
+    said = ("fold %d: CPM %s %.4f, against %.4f (version %d's %.4f, less %g)"
+            % (fold, which, mine, bar, kill["ref"], ref, kill["margin"]))
+    if led is not None:
+        led.number("kill_line_margin", mine - bar)
+    if mine < bar:
+        raise SystemExit("KILLED by its kill line: " + said)
+    print("kill line passed: " + said, flush=True)
+
+
+def kill_curve_reference(kill, fold, sha, cfg):
+    """Version kill["ref"]'s learning-curve point of fold `fold` that the run is judged against at kill["step"]; None
+    with no curve kill line. Refused before any training when V kept no curve for the fold, looked at other places
+    (another sha), or has no point to judge by: a continued recipe (init_from or init_det) needs V's finished curve,
+    one from scratch V's look at the step or the last one before it."""
+    if not kill or kill.get("step") is None:
+        return None
+    path = os.path.join(out_root(kill["ref"]), "fold%d.curve.json" % fold)
+    if not os.path.exists(path):
+        raise SystemExit("--kill-ref %d has no learning curve for fold %d (%s): train that fold again with this build"
+                         % (kill["ref"], fold, path))
+    with open(path) as fh:
+        got = json.load(fh)
+    if got.get("probe_sha256") != sha:
+        raise SystemExit("--kill-ref %d drew fold %d's curve on other held-out places: not like for like"
+                         % (kill["ref"], fold))
+    points = got.get("curve", [])
+    if cfg.get("init_from") or cfg.get("init_det"):
+        if not points or points[-1]["step"] != got.get("steps"):
+            raise SystemExit("--kill-ref %d has no finished curve for fold %d (its last look is short of its last step)"
+                             % (kill["ref"], fold))
+        return {**points[-1], "finished": True}
+    before = [p for p in points if p["step"] <= kill["step"]]
+    if not before:
+        raise SystemExit("--kill-ref %d has no curve point at step %d or before for fold %d"
+                         % (kill["ref"], kill["step"], fold))
+    return {**before[-1], "finished": False}
+
+
+def curve_judge(kill, ref, led, fold):
+    """The kill line's verdict on fold `fold`'s curve: judged once, at its first look at or after kill["step"], and only
+    when the fold was not already past that step at its start (a resumed fold is not judged twice). Behind the reference
+    by more than the margin, the run stops here; the margin goes to `led` either way (positive is ahead)."""
+    judged = False
+
+    def judge(step, value, start):
+        nonlocal judged
+        if judged or step < kill["step"] or start >= kill["step"]:
+            return
+        judged = True
+        bar = ref["auc"] - kill["margin"]
+        which = "finished curve" if ref["finished"] else "curve at step %d" % ref["step"]
+        said = ("fold %d at step %d: AUC %.4f, against %.4f (version %d's %s %.4f, less %g)"
+                % (fold, step, value, bar, kill["ref"], which, ref["auc"], kill["margin"]))
+        led.number("kill_line_margin", value - bar)
+        if value < bar:
+            raise SystemExit("KILLED by its kill line: " + said)
+        print("kill line passed: " + said, flush=True)
+
+    return judge
+
+
 def rescore(a):
     """Per fold: train on the other folds (or resume), score the fold's stage-1 candidates and V2 points."""
     cfg = with_settings(CFG, a.set)
@@ -895,6 +1099,8 @@ def rescore(a):
         cfg["steps"] = a.steps
     check_paste(cfg)
     check_arch(cfg)
+    if cfg.get("heat", 0):
+        check_heat_cache(sorted(scan_folds(a.ten)[0]))
     if cfg["init_det"] and a.ten:
         raise SystemExit("init_det needs the five folds: det-v%d's nets are on nodule.py's five, not --ten's ten"
                          % cfg["init_det"])
@@ -936,6 +1142,12 @@ def rescore(a):
     # Training never sees stage 1's candidates (only --hard's), so they are not in the fingerprint: a new
     # stage 1 reuses the trained net and its V2 scores, and only its own candidates are scored again.
     s1_stamp = {"version": a.stage1 if a.stage1_file is None else a.stage1_file, "sha256": sha(stage1_file)}
+    if a.kill_step is not None and a.kill_ref is None:
+        raise SystemExit("--kill-step needs --kill-ref V (the version whose learning curve the fold is judged against)")
+    kill = None if a.kill_ref is None else {"ref": a.kill_ref, "margin": a.kill_margin, "list": a.kill_list,
+                                            "step": a.kill_step}
+    curve_kill = kill is not None and kill["step"] is not None
+    ref_rows = None if curve_kill else kill_reference(kill, run_folds[0], s1_stamp, a.ten)   # refused before any training
     what = "stage 1 v%d" % a.stage1 if a.stage1_file is None else os.path.relpath(stage1_file, paths.WORK)
     name = "nodule fpr v%d on %s" % (a.version, what)
     # A --tag run writes its own files (candidates_oof_<tag>.csv, meta_<tag>.json) and leaves the
@@ -975,6 +1187,8 @@ def rescore(a):
         cand_train = pd.concat([cand_v2[cols + ["class"]], rest[cols].assign(**{"class": 0})], ignore_index=True)
         hard_cand = n_hard[cols] if hard_cand is None else pd.concat([hard_cand[cols], n_hard[cols]], ignore_index=True)
 
+    probes = {k: curve_probe(cand_v2, k) for k in run_folds}
+    refs = {k: kill_curve_reference(kill if curve_kill else None, k, probes[k][1], cfg) for k in run_folds}   # refused before any training
     with ledger.run("nodule", name) as led:
         led.settings_from({"cfg": cfg, "ten": bool(a.ten), "folds": run_folds, "stage1": a.stage1,
                            "stage1_file": a.stage1_file, "tag": a.tag, "hard": a.hard,
@@ -1013,7 +1227,12 @@ def rescore(a):
                         raise SystemExit("fold %d has no training data" % k)
                     net, train_secs[k], peak = train_net({u: scans[u] for u in train_uids}, pos, (neg, hard), cfg,
                                                          1000 * int(cfg["seed"]) + k + 1, "fold %d" % k,
-                                                         cfg["hard_share"], partial_path, fp, fold=k)
+                                                         cfg["hard_share"], partial_path, fp, fold=k,
+                                                         curve={"held": held, "probe": probes[k][0], "sha": probes[k][1],
+                                                                "path": os.path.join(out, "fold%d.curve.json" % k),
+                                                                "judge": None if refs[k] is None else
+                                                                curve_judge(kill, refs[k], led, k)},
+                                                         led=led, prefix="fold%d." % k)
                     torch.save({"state": net.state_dict(), "cfg": cfg, "fingerprint": fp,
                                 "seconds": train_secs[k], "peak_gb": peak}, path)
                     ckpt.clear_partial(partial_path)
@@ -1025,7 +1244,7 @@ def rescore(a):
                     # unused, 648 MiB asked for, over its 2.5 GB)
                     torch.cuda.empty_cache()
                     torch.cuda.reset_peak_memory_stats()   # what scoring alone holds, to size a scoring-only lease
-                s1_k["p2"], r1, i1 = score_frame(net, held, s1_k, batch, tta, tta_top, cfg["context"], cfg["mirror"])
+                s1_k["p2"], r1, i1 = score_frame(net, held, s1_k, batch, tta, tta_top, cfg["context"], cfg["mirror"], cfg.get("heat", 0))
                 s1_k["fold"] = k
                 if a.skip_v2:
                     v2_k, rate = None, r1
@@ -1038,7 +1257,7 @@ def rescore(a):
                 else:
                     v2_k = cand_v2[cand_v2.fold == k][["seriesuid", "coordX", "coordY", "coordZ", "class"]]
                     v2_k = v2_k.reset_index(drop=True)
-                    v2_k["p2"], r2, i2 = score_frame(net, held, v2_k, batch, tta, tta_top, cfg["context"], cfg["mirror"])
+                    v2_k["p2"], r2, i2 = score_frame(net, held, v2_k, batch, tta, tta_top, cfg["context"], cfg["mirror"], cfg.get("heat", 0))
                     v2_k["fold"] = k
                     rate = (len(s1_k) + len(v2_k)) / (len(s1_k) / r1 + len(v2_k) / r2)
                     both = {key: i1[key] + i2[key] for key in i1}
@@ -1061,6 +1280,8 @@ def rescore(a):
             if v2_k is not None:
                 v2_parts.append(v2_k)
             info[k] = {"train_scans": len(train_uids), "held_scans": len(held), "train_seconds": train_secs[k]}
+            if ref_rows is not None and k == run_folds[0]:
+                judge_fold(kill, ref_rows, s1_k, k, folds_of, ann, exc, led)
 
         s1_all = pd.concat(s1_parts, ignore_index=True)
         s1_all.to_csv(os.path.join(out, "candidates_oof%s.csv" % suffix), index=False)
@@ -1117,6 +1338,10 @@ def smoke(a):
         if len(have) == 6:
             break
     assert len(have) == 6, "fewer than 6 prepared LUNA16 scans with nodules"
+    if cfg.get("heat", 0):                  # the 6 scans' heat is built here (a box with the det-v1 nets and a card)
+        DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        build_heat(have)
+        DEV = torch.device("cpu")
     scans = {u: Scan(u, ann, exc, cfg) for u in have}
     train_uids, held_uids = have[:4], have[4:]
     cand_v2 = candidates_frame(os.path.join(LUNA_DIR, "candidates_V2.csv"), {u: 0 for u in have})
@@ -1132,15 +1357,135 @@ def smoke(a):
     net, seconds, peak = train_net(train_scans, pos, (neg, hard_n), cfg, 0, "smoke", 0.5)
     held = {u: scans[u] for u in held_uids}
     v2 = cand_v2[cand_v2.seriesuid.isin(held_uids)].head(300).reset_index(drop=True)
-    p2, rate = score_points(net, held, v2, context=cfg["context"], mirror=cfg["mirror"])
+    p2, rate = score_points(net, held, v2, context=cfg["context"], mirror=cfg["mirror"], heat=cfg.get("heat", 0))
     print("smoke: scored %d V2 points, %.0f crops a second; p2 range %.3f to %.3f" % (len(v2), rate, p2.min(), p2.max()))
     if s1_all is not None:
         s1 = s1_all[s1_all.seriesuid.isin(held_uids)].reset_index(drop=True)
         if len(s1):
-            q, _ = score_points(net, held, s1, context=cfg["context"], mirror=cfg["mirror"])
+            q, _ = score_points(net, held, s1, context=cfg["context"], mirror=cfg["mirror"], heat=cfg.get("heat", 0))
             print("smoke: scored %d stage-1 candidates, p2 range %.3f to %.3f" % (len(s1), q.min(), q.max()))
     print("speed: %.3f seconds per step at batch %d" % (seconds / cfg["steps"], cfg["batch"]))
     return 0
+
+
+def _selftest_kill():
+    """The kill line on the processor: a fold level with its reference passes with the margin recorded, one whose
+    stage 2 ranks every nodule last is killed, and a reference with no fold, no kept rows, other stage-1 places or
+    other folds is refused."""
+    import tempfile
+    global out_root
+    ann = pd.DataFrame({"seriesuid": "u", "coordX": [10.0, 60.0], "coordY": [10.0, 60.0], "coordZ": [10.0, 60.0],
+                        "diameter_mm": 8.0})
+    exc, folds_of = ann.iloc[:0], {"u": 0, "w": 1}
+    places = [(10.0, 10.0, 10.0), (60.0, 60.0, 60.0)] + [(200.0 + 9 * i, 0.0, 0.0) for i in range(30)]
+    rows = pd.DataFrame({"seriesuid": "u", "coordX": [p[0] for p in places], "coordY": [p[1] for p in places],
+                         "coordZ": [p[2] for p in places], "p1": 0.5,
+                         "p2": [0.9, 0.8] + [0.1] * 30, "fold": 0})
+    stamp = {"version": 1, "sha256": "s"}
+    real_root = out_root
+    with tempfile.TemporaryDirectory() as tmp:
+        out_root = lambda version: os.path.join(tmp, "fpr-v%d" % version)      # noqa: E731
+        try:
+            def reference(version, **kw):
+                os.makedirs(out_root(version), exist_ok=True)
+                ck = {"s1_rows": rows.to_dict("list"), "stage1": stamp, "fingerprint": {"ten": False, "fold": 0}}
+                ck.update(kw)
+                ck = {k: v for k, v in ck.items() if v is not None}
+                torch.save(ck, os.path.join(out_root(version), "fold0.pt"))
+
+            class Led:
+                def __init__(self):
+                    self.got = {}
+
+                def number(self, key, value, *rest):
+                    self.got[key] = value
+                    return self
+            kill = {"ref": 1, "margin": 0.01, "list": "stage2"}
+            reference(1)
+            ref = kill_reference(kill, 0, stamp, False)
+            led = Led()
+            judge_fold(kill, ref, rows, 0, folds_of, ann, exc, led)
+            assert abs(led.got["kill_line_margin"] - 0.01) < 1e-9, led.got
+            last = rows.assign(p2=[0.01, 0.01] + [0.1] * 30)        # both nodules ranked under every false alarm
+            led = Led()
+            try:
+                judge_fold(dict(kill, margin=0.0), ref, last, 0, folds_of, ann, exc, led)
+                raise AssertionError("a fold ranking its nodules last was not killed")
+            except SystemExit as e:
+                assert "KILLED by its kill line" in str(e) and led.got["kill_line_margin"] < 0, (str(e), led.got)
+            reference(2, s1_rows=None)
+            reference(3, stage1={"version": 2, "sha256": "t"})
+            reference(4, fingerprint={"ten": True, "fold": 0})
+            for v, want in ((2, "kept no scored rows"), (3, "other stage-1 places"), (4, "other folds"),
+                            (5, "has no fold 0")):
+                try:
+                    kill_reference(dict(kill, ref=v), 0, stamp, False)
+                except SystemExit as e:
+                    assert want in str(e), (v, str(e))
+                    continue
+                raise AssertionError("--kill-ref %d was not refused" % v)
+        finally:
+            out_root = real_root
+    print("kill line selftest ok: level passes with its margin, nodules ranked last are killed, four refusals")
+
+
+def _selftest_curve_kill():
+    """The curve kill line on the processor: a look within the margin of the reference passes with the margin recorded,
+    one behind it is killed, a look already past at the fold's start is not judged, and a reference with no curve, other
+    places, no point at or before the step, or no finished curve for a continued recipe is refused."""
+    import tempfile
+    global out_root
+    real_root = out_root
+    with tempfile.TemporaryDirectory() as tmp:
+        out_root = lambda version: os.path.join(tmp, "fpr-v%d" % version)      # noqa: E731
+        try:
+            def reference(curve, fold=0):
+                os.makedirs(out_root(1), exist_ok=True)
+                with open(os.path.join(out_root(1), "fold%d.curve.json" % fold), "w") as fh:
+                    json.dump(curve, fh)
+
+            class Led:
+                def __init__(self):
+                    self.got = {}
+
+                def number(self, key, value, *rest):
+                    self.got[key] = value
+
+            def refused(fn):
+                try:
+                    fn()
+                except SystemExit as e:
+                    return str(e)
+                raise AssertionError("a reference was not refused")
+
+            curve = {"probe_sha256": "p", "steps": 12000, "curve": [{"step": 1000, "seconds": 1, "auc": 0.6},
+                                                                  {"step": 6000, "seconds": 5, "auc": 0.9},
+                                                                  {"step": 12000, "seconds": 10, "auc": 0.95}]}
+            reference(curve)
+            kill = {"ref": 1, "margin": 0.01, "list": "stage2", "step": 6000}
+            ref = kill_curve_reference(kill, 0, "p", {})
+            assert ref == {"step": 6000, "seconds": 5, "auc": 0.9, "finished": False}, ref
+            led = Led()
+            curve_judge(kill, ref, led, 0)(6000, 0.895, 0)                       # passes within the margin
+            assert abs(led.got["kill_line_margin"] - 0.005) < 1e-9, led.got
+            try:
+                curve_judge(kill, ref, led, 0)(6000, 0.85, 0)                    # behind: killed
+                raise AssertionError("a look behind its reference was not killed")
+            except SystemExit as e:
+                assert "KILLED by its kill line" in str(e) and led.got["kill_line_margin"] < 0, (str(e), led.got)
+            curve_judge(kill, ref, led, 0)(6000, 0.0, 6000)                      # started past the step: not judged
+            continued = kill_curve_reference(kill, 0, "p", {"init_from": "x"})
+            assert continued == {"step": 12000, "seconds": 10, "auc": 0.95, "finished": True}, continued
+            reference({**curve, "curve": curve["curve"][:2]})                    # no finished curve
+            assert "no finished curve" in refused(lambda: kill_curve_reference(kill, 0, "p", {"init_from": "x"}))
+            reference(curve)
+            assert "other held-out places" in refused(lambda: kill_curve_reference(kill, 0, "q", {}))
+            assert "no curve point at step 500" in refused(
+                lambda: kill_curve_reference(dict(kill, step=500), 0, "p", {}))
+            assert "no learning curve" in refused(lambda: kill_curve_reference(kill, 1, "p", {}))
+        finally:
+            out_root = real_root
+    print("curve kill line selftest ok: a look passes with its margin, one behind is killed, four refusals")
 
 
 def _selftest_resume():
@@ -1247,6 +1592,73 @@ def _selftest_resume():
     print("resume selftest ok")
 
 
+def heat_u8(logit):
+    """One scan's heatmap logit on the cell grid (cz, cy, cx) as the cache holds it: clipped to [HEAT_LO, HEAT_HI], scaled to
+    0..255 and repeated 2x per axis onto the 1 mm grid (the caller cuts the extra voxel at an odd edge)."""
+    x = np.clip(np.asarray(logit, np.float32), HEAT_LO, HEAT_HI)
+    u8 = np.rint((x - HEAT_LO) / (HEAT_HI - HEAT_LO) * 255.0).astype(np.uint8)
+    return u8.repeat(2, 0).repeat(2, 1).repeat(2, 2)
+
+
+def build_heat(uids, det_version=1, limit=0):
+    """Writes <work>/heat/<uid>.npy for each of `uids` (every scan of the five folds when None), each read by the
+    det-v<N> fold net that never trained on it (nodule_det.heat_logit). Resumable: a scan whose file exists is skipped; a
+    file is written whole (tmp, then rename). `limit` N stops after N scans written. Returns (written, skipped)."""
+    import nodule_det as nd
+    card.require_card(DEV, torch)
+    limit_card()
+    folds_of, _ = scan_folds(False)
+    ann, exc = reference()
+    todo = sorted(folds_of) if uids is None else [u for u in uids if u in folds_of]
+    os.makedirs(os.path.join(paths.WORK, "heat"), exist_ok=True)
+    cfg = with_settings(nd.CFG, [])
+    scans_hash = hashlib.sha256(json.dumps(sorted(folds_of.items())).encode()).hexdigest()
+    written = skipped = 0
+    for k in range(5):
+        mine = [u for u in todo if folds_of[u] == k and not os.path.exists(heat_path(u))]
+        skipped += len([u for u in todo if folds_of[u] == k]) - len(mine)
+        if limit:
+            mine = mine[:max(limit - written, 0)]
+        if not mine:
+            continue
+        ck = torch.load(os.path.join(nd.out_root(det_version), "fold%d.pt" % k), map_location=DEV, weights_only=False)
+        assert ck["fingerprint"]["fold"] == k and ck["fingerprint"]["scans"] == scans_hash, \
+            "det fold%d.pt was trained for another fold or another scan set" % k
+        net = nd.build(ck["cfg"])
+        net.load_state_dict(ck["state"])
+        del ck
+        for u in mine:
+            scan = Scan(u, ann, exc, CFG)
+            full = heat_u8(nd.heat_logit(net, scan, cfg)[0].float().cpu().numpy())
+            vol = np.ascontiguousarray(full[:scan.shape[0], :scan.shape[1], :scan.shape[2]])
+            assert vol.shape == tuple(scan.shape), (vol.shape, scan.shape)
+            tmp = heat_path(u) + ".tmp.npy"
+            np.save(tmp, vol)
+            os.replace(tmp, heat_path(u))
+            written += 1
+            if written % 20 == 0:
+                print("heat: %d scans written" % written, flush=True)
+        del net
+        if DEV.type == "cuda":
+            torch.cuda.empty_cache()
+    print("heat: %d scans written, %d already there" % (written, skipped), flush=True)
+    return written, skipped
+
+
+def check_heat_cache(uids):
+    """Refuse a heat run whose cache lacks a scan's file (built by `heatcache`)."""
+    uids = list(uids)
+    missing = [u for u in uids if not os.path.exists(heat_path(u))]
+    if missing:
+        raise SystemExit("heat 1 needs the heat cache (nodule_fpr.py heatcache); missing %d of %d scans, e.g. %s"
+                         % (len(missing), len(uids), missing[0]))
+
+
+def heatcache(a):
+    build_heat(None, a.det_version, a.limit)
+    return 0
+
+
 def selftest(a=None):
     """Processor only, no data and no card: tta_top's picker, its two-pass scoring, the fingerprint and the stamp,
     with a stand-in for score_points whose value depends on tta."""
@@ -1261,7 +1673,7 @@ def selftest(a=None):
     frame = pd.DataFrame({"seriesuid": uids, "coordX": sc, "coordY": 0.0, "coordZ": 0.0})
     calls = []
 
-    def fake(net, scans, fr, batch=64, tta=1, context=1, waited=None, mirror=0):
+    def fake(net, scans, fr, batch=64, tta=1, context=1, waited=None, mirror=0, heat=0):
         calls.append((len(fr), tta))
         if waited is not None:
             waited.append(0.0)
@@ -1340,6 +1752,50 @@ def selftest(a=None):
     assert net_input(torch.zeros(1, 4, 2, 2, 2, dtype=torch.uint8), 12).shape == (1, 12, 2, 2, 2)
     assert fingerprint_cfg({**CFG, "mirror": 0}) == fingerprint_cfg({k: v for k, v in CFG.items() if k != "mirror"})
     assert "mirror" not in fingerprint_cfg(CFG) and fingerprint_cfg({**CFG, "mirror": 1})["mirror"] == 1
+    # (f2) heat (idea 8): one more channel, moved by the same flips and turns as the cube, the default untouched
+    with tempfile.TemporaryDirectory() as tmp:
+        hv = np.zeros(shape, np.uint8)
+        hv[10:20, 15:25, 12:30] = 200                                       # an off-centre, asymmetric blob
+        hv[16, 20, 40] = 255
+        hp = os.path.join(tmp, "h.npy")
+        np.save(hp, hv)
+        ip = os.path.join(tmp, "img.npy")
+        np.save(ip, asym)
+        sc = SimpleNamespace(uid="asym", meta=meta, path=ip, shape=shape, heat_file=hp)
+        for ctx in (1, 2):
+            for mir in (0, 1):
+                for s in (None, 1.0):
+                    base = cube_of(sc, c, ctx, s, mir)
+                    withh = cube_of(sc, c, ctx, s, mir, 1)
+                    assert withh.shape == (ctx * (1 + mir) + 1, CUBE, CUBE, CUBE) and base.shape[0] == ctx * (1 + mir)
+                    assert np.array_equal(withh[:-1], base), "heat changed the image channels"
+        hc = cube_of(sc, c, 1, None, 0, 1)
+        assert np.array_equal(hc[-1], crop_of(sc, c, path=hp)) and hc[-1].max() == 255 and (hc[-1] == 200).any()
+        smp = Sampler.__new__(Sampler)
+        for seed in range(8):                       # augment gives every channel the same flips and turn
+            out = smp.augment(hc, np.random.default_rng(seed))
+            probe = smp.augment(np.stack([hc[-1], hc[-1]]), np.random.default_rng(seed))
+            assert np.array_equal(out[-1], probe[0]) and np.array_equal(probe[0], probe[1])
+            img_only = smp.augment(hc[:1], np.random.default_rng(seed))
+            assert np.array_equal(out[0], img_only[0]), "the heat channel changed the image channel's flip or turn"
+        flipped = {smp.augment(hc, np.random.default_rng(sd))[-1].tobytes() for sd in range(40)}
+        assert len(flipped) > 1, "augment never moved the heat crop"
+    assert channels_of(CFG) == 1 and channels_of({**CFG, "heat": 1}) == 2
+    assert channels_of({"context": 2, "windows": 1, "mirror": 1, "heat": 1}) == 5
+    assert net_input(torch.zeros(1, 2, 2, 2, 2, dtype=torch.uint8), 2).shape == (1, 2, 2, 2, 2)
+    old_default = {k: v for k, v in CFG.items() if k != "heat"}
+    assert fingerprint_cfg(CFG) == fingerprint_cfg(old_default) and "heat" not in fingerprint_cfg(CFG)
+    assert fingerprint_cfg({**CFG, "heat": 1})["heat"] == 1 and fingerprint_cfg({**CFG, "heat": 1}) != fingerprint_cfg(CFG)
+    for bad in ({"heat": 1, "arch": "det"}, {"heat": 1, "windows": 3}, {"heat": 1, "paste": 0.5}, {"heat": 2}):
+        try:
+            check_arch({**CFG, **bad})
+            raise AssertionError("heat accepted with %r" % (bad,))
+        except SystemExit:
+            pass
+    check_arch({**CFG, "heat": 1})
+    assert build({**CFG, "heat": 1, "widths": [4, 8], "groups": 2}).c_in == 2
+    u8 = heat_u8(np.array([[[-20.0, 0.0, 20.0]]]))
+    assert u8.shape == (2, 2, 6) and u8[0, 0, 0] == 0 and u8[0, 0, -1] == 255 and abs(int(u8[0, 0, 2]) - 128) <= 1
     # (g) init_from: the stages come from the encoder file, the head stays as built, a mismatch is refused
     small = {**CFG, "widths": [4, 8], "groups": 2}
     with tempfile.TemporaryDirectory() as tmp:
@@ -1420,6 +1876,8 @@ def selftest(a=None):
     finally:
         DEV, DET_ROOT = real_dev, real_root
     _selftest_resume()
+    _selftest_kill()
+    _selftest_curve_kill()
     print("selftest ok")
     return 0
 
@@ -1447,12 +1905,23 @@ def main():
     r.add_argument("--folds", type=int, nargs="+")
     r.add_argument("--steps", type=int)
     r.add_argument("--set", action="append", default=[], help="key=<json>")
+    r.add_argument("--kill-ref", type=int, default=None,
+                   help="the one-hour rule: judge the first fold run against this version's scored rows of it")
+    r.add_argument("--kill-margin", type=float, default=0.0, help="the CPM the run may trail the reference by")
+    r.add_argument("--kill-list", choices=("stage2", "combined"), default="stage2",
+                   help="the CPM the kill line judges: stage 2 alone (p2) or p1 * p2")
+    r.add_argument("--kill-step", type=int, default=None,
+                   help="the one-hour rule on the learning curve instead of the CPM: judge each fold at this step "
+                        "against version --kill-ref's curve (its finished curve when the recipe is continued)")
 
     sm = sub.add_parser("smoke")
     sm.add_argument("--set", action="append", default=[], help="key=<json>, on top of smoke's small settings")
+    hc = sub.add_parser("heatcache", help="idea 8: write <work>/heat/<uid>.npy for every scan (det-v1 out-of-fold heat)")
+    hc.add_argument("--det-version", type=int, default=1)
+    hc.add_argument("--limit", type=int, default=0, help="stop after N scans written (0 = all)")
     sub.add_parser("selftest")
     a = ap.parse_args()
-    return {"rescore": rescore, "smoke": smoke, "selftest": selftest}[a.cmd](a)
+    return {"rescore": rescore, "smoke": smoke, "selftest": selftest, "heatcache": heatcache}[a.cmd](a)
 
 
 if __name__ == "__main__":

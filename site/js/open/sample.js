@@ -122,4 +122,23 @@ function start() {
   if (new URLSearchParams(window.location.search).has('sample')) loadSample();
 }
 
+// Your own scan needs a computer: the phone's own share sheet, or a copy, carries the address there. Nothing is collected.
+const OWN_LINK = new URL('open.html', window.location.href).href;
+const shareButton = document.getElementById('send-link');
+const copyButton = document.getElementById('copy-link');
+if (navigator.share) {
+  shareButton.hidden = false;
+  shareButton.addEventListener('click', () => {
+    navigator.share({ title: 'rAidiology', text: 'Open my scan on a computer:', url: OWN_LINK }).catch(() => {});
+  });
+}
+copyButton.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(OWN_LINK);
+    copyButton.textContent = 'Link copied';
+  } catch {
+    copyButton.textContent = 'Copy didn\'t work. Type this page's address';
+  }
+});
+
 start();

@@ -1,0 +1,553 @@
+{
+ "time_utc": "2026-11-08T23:43:09Z",
+ "hashes": {
+  "lab3.py": "92305237607f562ed4d3c301efd1e909919c89d56ba4be80834f69630107ba68",
+  "lung_world3.py": "009350323d83252290fb977545aeb8bc727e93d649f7f7c95d584b5ddc804c6e"
+ },
+ "attempt": 3,
+ "why": "orchestrator review of attempts 1 and 2: (1) class rule re-scored with a real run's noise; (2) idea 189's arm was a no-op (blend() ignored chain['std']), now wired and a no-op refusal added; (3) ideas 75/76/82/83 are SEEN (attempts 1, 2), reported not judged; one new idea (137) sealed. World physics = attempt 2's (v2b), unchanged: nothing is tuned to what any idea changes.",
+ "class_rule": {
+  "text": "WIN if delta - 0.0059 > 0; LOSS if delta + 0.0059 < 0; else ZERO. This is the only class rule, for synthetic verdicts. Real classes stay as stored in the records (the 95% range of the real run).",
+  "half_widths": {
+   "172": 0.006499999999999999,
+   "136": 0.006600000000000001,
+   "193": 0.00525,
+   "189": 0.0027,
+   "185": 0.0034000000000000002,
+   "190": 0.008
+  },
+  "median": 0.005875,
+  "constant": 0.0059,
+  "arithmetic": "sorted half-widths 0.0027, 0.0034, 0.00525, 0.0065, 0.0066, 0.0080: median = (0.00525+0.0065)/2 = 0.005875 -> 0.0059"
+ },
+ "mappings": {
+  "base": {
+   "heat": null,
+   "s": 3.0
+  },
+  "chain": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "heat32k": {
+   "heat": {
+    "steps": 400,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "heat128k": {
+   "heat": {
+    "steps": 1600,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "tta8": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 8,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "halves": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "halves",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "choose": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": true,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "ridge": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "ridge",
+   "nh": 1,
+   "heat1": {
+    "steps": 400,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   }
+  },
+  "reader0_line": {
+   "kind": "reader",
+   "which": "reader"
+  },
+  "det_reader0": {
+   "kind": "reader",
+   "which": "det",
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "reader0",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   }
+  },
+  "none": {
+   "kind": "none"
+  },
+  "hard": {
+   "kind": "hard"
+  },
+  "softR": {
+   "kind": "soft"
+  },
+  "none_short": {
+   "kind": "none",
+   "short": true
+  },
+  "hard_short": {
+   "kind": "hard",
+   "short": true
+  },
+  "softR_short": {
+   "kind": "soft",
+   "short": true
+  },
+  "heat_only_800": {
+   "kind": "heatonly",
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1
+  },
+  "heat_only_3200": {
+   "kind": "heatonly",
+   "heat": {
+    "steps": 3200,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1
+  }
+ },
+ "cpm_ideas": [
+  {
+   "id": "172",
+   "control": "base",
+   "candidate": "chain"
+  },
+  {
+   "id": "136",
+   "control": "base",
+   "candidate": "heat32k"
+  },
+  {
+   "id": "193",
+   "control": "chain",
+   "candidate": "heat128k"
+  },
+  {
+   "id": "192",
+   "control": "chain",
+   "candidate": "tta8"
+  },
+  {
+   "id": "189",
+   "control": "chain",
+   "candidate": "halves"
+  },
+  {
+   "id": "185",
+   "control": "chain",
+   "candidate": "choose"
+  },
+  {
+   "id": "190",
+   "control": "chain",
+   "candidate": "ridge"
+  }
+ ],
+ "real_cpm": {
+  "172": {
+   "delta": 0.0192,
+   "lo": 0.0125,
+   "hi": 0.0255,
+   "cls": "WIN"
+  },
+  "136": {
+   "delta": 0.0128,
+   "lo": 0.0072,
+   "hi": 0.0204,
+   "cls": "WIN"
+  },
+  "193": {
+   "delta": 0.0035,
+   "lo": -0.0017,
+   "hi": 0.0088,
+   "cls": "ZERO"
+  },
+  "192": {
+   "delta": 0.0011,
+   "lo": null,
+   "hi": null,
+   "cls": "ZERO"
+  },
+  "189": {
+   "delta": -0.0002,
+   "lo": -0.0025,
+   "hi": 0.0029,
+   "cls": "ZERO"
+  },
+  "185": {
+   "delta": -0.003,
+   "lo": -0.0061,
+   "hi": 0.0007,
+   "cls": "ZERO"
+  },
+  "190": {
+   "delta": -0.0287,
+   "lo": -0.0368,
+   "hi": -0.0208,
+   "cls": "LOSS"
+  }
+ },
+ "real_class_stored": {
+  "172": "WIN",
+  "136": "WIN",
+  "193": "ZERO",
+  "192": "ZERO",
+  "189": "ZERO",
+  "185": "ZERO",
+  "190": "LOSS"
+ },
+ "idea_196": {
+  "id": "196",
+  "control": "reader0_line",
+  "candidate": "det_reader0"
+ },
+ "real_196": {
+  "delta": -18.32,
+  "lo": -26.42,
+  "hi": -9.03,
+  "cls": "LOSS"
+ },
+ "seen_ideas": {
+  "ideas": [
+   {
+    "id": "76",
+    "control": "none",
+    "candidate": "hard"
+   },
+   {
+    "id": "83",
+    "control": "hard",
+    "candidate": "softR"
+   },
+   {
+    "id": "75",
+    "control": "none_short",
+    "candidate": "hard_short"
+   },
+   {
+    "id": "82",
+    "control": "none_short",
+    "candidate": "softR_short"
+   }
+  ],
+  "real": {
+   "76": {
+    "delta": 0.0108,
+    "lo": 0.0025,
+    "hi": 0.0193,
+    "cls": "WIN"
+   },
+   "83": {
+    "delta": 0.0047,
+    "lo": 0.0019,
+    "hi": 0.0085,
+    "cls": "WIN"
+   },
+   "75": {
+    "delta": 0.0025,
+    "lo": -0.0024,
+    "hi": 0.0084,
+    "cls": "ZERO"
+   },
+   "82": {
+    "delta": 0.0061,
+    "lo": 0.0031,
+    "hi": 0.011,
+    "cls": "WIN"
+   }
+  },
+  "real_class_stored": {
+   "76": "WIN",
+   "83": "WIN",
+   "75": "ZERO",
+   "82": "WIN"
+  },
+  "note": "seen in attempts 1 and 2: reported, not judged"
+ },
+ "sealed_new": {
+  "ideas": [
+   {
+    "id": "137",
+    "control": "heat_only_800",
+    "candidate": "heat_only_3200"
+   }
+  ],
+  "real": {
+   "137": {
+    "delta": 0.0339,
+    "lo": 0.0057,
+    "hi": 0.0647,
+    "cls": "WIN"
+   }
+  },
+  "real_class_stored": {
+   "137": "WIN"
+  },
+  "note": "137 (det-v1 four times as long, WIN +0.0339, real measure: stage-1 CPM on fold 0): mapped as the heat map alone ranking the list, steps 800 -> 3200 (x4). A stretch: real is fold 0 and the detector is a stage 1 there. Searched and NOT expressible: 101 and 38 (a second seed / more nets averaged into stage 2: the fake stage 2 is a deterministic ridge, the arm would be a no-op), 107, 141 (pretraining, trunk transfer), 126/134/140 (a detector as the candidate generator: the fake list is the DoG list), 58/64/72 (re-scorer features), 18 (lung mask), 195/197 (not CPM), 139/90/113/115/145 (measurements). Found: 1."
+ },
+ "seed_sets": {
+  "set1": [
+   1000,
+   1001,
+   1002,
+   1003,
+   1004,
+   1005,
+   1006,
+   1007,
+   1008,
+   1009,
+   1010,
+   1011
+  ],
+  "set2": [
+   1100,
+   1101,
+   1102,
+   1103,
+   1104,
+   1105,
+   1106,
+   1107,
+   1108,
+   1109,
+   1110,
+   1111
+  ],
+  "set3": [
+   1200,
+   1201,
+   1202,
+   1203,
+   1204,
+   1205,
+   1206,
+   1207,
+   1208,
+   1209,
+   1210,
+   1211
+  ]
+ },
+ "sweep": {
+  "variants": 2000,
+  "seeds": [
+   1300,
+   1301,
+   1302,
+   1303
+  ],
+  "top": 40,
+  "fresh1": [
+   2000,
+   2001,
+   2002,
+   2003,
+   2004,
+   2005,
+   2006,
+   2007,
+   2008,
+   2009,
+   2010,
+   2011
+  ],
+  "fresh2": [
+   2100,
+   2101,
+   2102,
+   2103,
+   2104,
+   2105,
+   2106,
+   2107,
+   2108,
+   2109,
+   2110,
+   2111
+  ],
+  "win_rule": "delta - 0.0059 > 0 on seeds 2000-2011 and again on 2100-2111; first pass on 1300-1303, top 40 by delta go on",
+  "runs_whatever_the_bar_says": true
+ },
+ "bar": {
+  "class_share": 0.75,
+  "rank": 0.6,
+  "speed_x": 1000,
+  "text": "CPM ideas only; on EACH of the three seed sets: classes >= 75% and Spearman rank >= 0.6; speed >= 1,000x vs 3.5 h cold; exact permutation p reported."
+ },
+ "revisions": "attempt 3 is the last one"
+}

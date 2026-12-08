@@ -521,12 +521,14 @@ def prepared_rows():
     return df.iloc[rows].reset_index(drop=True), Picked(FileRows(PIX, (n, H, W)), rows)
 
 
-def fit(df, pix, o, dev, d, fp):
-    """Fold 0's trunk: mammo.train_fold, then fold0.pt, fold0.csv and fold0.csv.json in d. Returns (best early-stop AUROC, held-out AUROC)."""
+def fit(df, pix, o, dev, d, fp, led=None):
+    """Fold 0's trunk: mammo.train_fold, then fold0.pt, fold0.csv and fold0.csv.json in d. Returns (best early-stop AUROC, held-out AUROC).
+    `led` is the caller's ledger run, so the training curve lands in it."""
     import torch
     from core import ckpt
     partial = os.path.join(d, "fold0.partial.pt")
-    te, z, best, hist, info, best_state, mean, sd = mammo.train_fold(df, pix, 0, o, dev, partial, fp + "|fold0", None, None)
+    te, z, best, hist, info, best_state, mean, sd = mammo.train_fold(df, pix, 0, o, dev, partial, fp + "|fold0", None, None,
+                                                                     led=led)
     f = df.iloc[te][COLS].copy()
     f["logit"], f["p"] = z, 1.0 / (1.0 + np.exp(-z))
     torch.save({"net": best_state, "mean": mean, "sd": sd, "settings": o}, os.path.join(d, "fold0.pt"))
@@ -569,7 +571,7 @@ def train(version, epochs, sets):
                 return 0
     with ledger.run("experiment", "omama v%d train fold 0" % version) as led:
         led.settings_from(o)
-        best, held = fit(df, pix, o, dev, d, fp)
+        best, held = fit(df, pix, o, dev, d, fp, led=led)
         led.number("early_stop_auroc", best).number("held_out_auroc", held)
         led.number("epochs", o["epochs"], "count")
         if dev.type == "cuda":
@@ -629,7 +631,7 @@ def train_crops(epochs, sets):
                 return 0
     with ledger.run("experiment", "omama crops-v1 train fold 0") as led:
         led.settings_from(o)
-        best, held = fit(df, pix, o, dev, d, fp)
+        best, held = fit(df, pix, o, dev, d, fp, led=led)
         led.number("early_stop_auroc", best).number("held_out_auroc", held)
         led.number("epochs", o["epochs"], "count")
         share, n_pos = top_crop_share(pd.read_csv(out_csv, keep_default_na=False, dtype={"path": str}), CAM)

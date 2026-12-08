@@ -98,12 +98,5 @@ def mha_to_nifti(src, dst, label=False):
     return img
 
 
-def assert_axes(nifti_path):
-    """metrics.py reads lab[:, :, k].T as rows = inferior, cols = posterior, k = left->right."""
-    import nibabel as nib
-    codes = "".join(nib.aff2axcodes(nib.load(nifti_path).affine))
-    assert codes == ORIENT, f"{nifti_path}: axis codes {codes}, metrics.py needs {ORIENT}"
-
-
 def rng():
     return np.random.default_rng(SEED)

@@ -4,7 +4,9 @@ and spine X-rays, as mae.py continues it on chest pictures.
 pool: work/eval/xray/cache/ssl_pool_xr_288.npy, the bone and spine pictures of the development split at the chest pool's
       288 px (simsiam.py's treatment), with its csv (row, dataset, image, patient, split) and json (counts, what was left
       out and why). Bone pictures come from the 384 px caches (no disk read beyond them); BUU-LSPINE's from its own files.
-      No test picture is taken. The chest rows stay in simsiam's ssl_pool_288.npy and are read beside this pool.
+      No test picture is taken, nor a development picture that is a test picture's copy by its pixels (copies.py: 36
+      of FracAtlas's and 5 of OrthoFrac-XR's, 2026-10-13); open_pool refuses a pool built without that check. The
+      chest rows stay in simsiam's ssl_pool_288.npy and are read beside this pool.
 pretrain-xr: mae-v1's encoder continued on the chest pool and the X-ray pool read together, with a fresh decoder. Each epoch
       draws every chest row once and every bone or spine row XR_REPEAT times, shuffled from a fixed seed. The first
       WARM_EPOCHS epochs keep the encoder frozen (only the decoder and the mask token learn); then everything trains.
@@ -116,6 +118,8 @@ def chest_guard():
     with open(os.path.join(simsiam.NIH_DIR, "test_list.txt"), encoding="utf-8") as f:
         test = {line.strip() for line in f if line.strip()}
     simsiam.guard_nih(nih, test)
+    with open(simsiam.POOL_JSON, encoding="utf-8") as f:
+        simsiam.guard_pool_checked(json.load(f), simsiam.POOL)      # NIH test pictures under another collection's name
     t = pd.read_csv(simsiam.TAIX_CSV, dtype=str, keep_default_na=False)
     split = dict(zip(t.UID, t.Split))
     taix = [r["id"] for r in rows if r["source"] == "taix"]
@@ -180,6 +184,11 @@ def gather():
     items, caches = [], {}
     report = {"dev_rows": {}, "left_out": {}, "unreadable": [], "landmark_test": None}
     xp = xray_prepare()
+    import copies                # development pictures that are a test picture under another name, by their pixels
+    pairs = copies.find(xd.datasets.ALL, cross_fold=False)["test"]
+    copy_of = set(copies.training_side(pairs))
+    report["test_copies"] = {"rule": "copies.py (coarse %.2f, rank %.3f, body %.3f)" % (copies.COARSE, copies.RANK, copies.BODY),
+                             "digest": copies.digest(pairs), "left_out": [list(k) for k in sorted(copy_of)]}
     for d in xd.datasets.ALL:
         arr, order, _size = xp.load(d, CACHE_SIZE)
         bad = xp.unreadable(d, CACHE_SIZE)
@@ -190,6 +199,8 @@ def gather():
             key = str(r.image)
             if key in bad:
                 report["unreadable"].append([d, key, "unreadable in the %d px cache" % CACHE_SIZE])
+                continue
+            if (d, key) in copy_of:
                 continue
             items.append(("cache", d, key, str(r.patient), int(order[key])))
     for name, why in LEFT_OUT.items():
@@ -319,7 +330,8 @@ def build_pool(jobs):
     counts = dict(Counter(items[k][1] for k in kept))
     meta = {"built": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": round(time.time() - t0, 1), "rows": int(len(kept)),
             "size": [SIDE, SIDE], "counts": counts, "dev_rows_by_set": report["dev_rows"], "left_out": report["left_out"],
-            "landmark_test": report["landmark_test"], "unreadable": unreadable, "chest_guard": chest,
+            "landmark_test": report["landmark_test"], "test_copies": report["test_copies"], "unreadable": unreadable,
+            "chest_guard": chest,
             "chest_pool": {"file": os.path.basename(simsiam.POOL), "rows": chest["chest_rows"]},
             "split": "development rows of each set's own split (splitmod.frame); BUU-LSPINE has five folds and no held-out "
                      "list, so all its pictures are development",
@@ -341,11 +353,23 @@ def epoch_loop_speed(pool_on_card, load_s, compile_model):
             "compile": compile_model, "compile_mode": None, "pictures_per_second": {}}
 
 
+def record_point(led, series, x, y):
+    """One curve point to the run's ledger row (`led` may be None). Recording never fails a run: a point that cannot
+    be written is dropped, the training goes on."""
+    if led is None:
+        return
+    try:
+        led.point(series, x, y)
+    except Exception:
+        pass
+
+
 def fit_xr(pool, n_chest, out, start, start_sha, epochs, batch, pool_info, warm=WARM_EPOCHS, until=None, say=print,
-           pool_on_card=False, compile_model=False, px=PX, enc=mae.ENC, dec=mae.DEC):
+           pool_on_card=False, compile_model=False, px=PX, enc=mae.ENC, dec=mae.DEC, led=None):
     """Continues the encoder at `start` on the pool to epoch min(until, warm + epochs), continuing from out/partial.pt when it
     matches. Epochs 1 to warm keep the encoder frozen; the rest train everything. Writes out/encoder.pt after the last epoch.
-    Returns the history list. pool_on_card and compile_model are speed options only, as in mae.fit_mae."""
+    Returns the history list. pool_on_card and compile_model are speed options only, as in mae.fit_mae. `led` (the run's
+    ledger, optional) gets the epoch curves."""
     dev = mae.reader.DEV
     os.makedirs(out, exist_ok=True)
     part = os.path.join(out, "partial.pt")
@@ -401,6 +425,8 @@ def fit_xr(pool, n_chest, out, start, start_sha, epochs, batch, pool_info, warm=
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
+            if led is not None:
+                led.items(len(x), "pictures")
             tot += loss.detach().double()
             if (i + 1) % mae.LOG_EVERY == 0:
                 say("  epoch %d step %d/%d  loss %.4f  %.0f pictures/s"
@@ -410,6 +436,10 @@ def fit_xr(pool, n_chest, out, start, start_sha, epochs, batch, pool_info, warm=
                         "pictures_per_second": round(steps * batch / secs, 1)})
         say("epoch %3d%s  loss %.4f  %.0f s  %.0f pictures/s"
             % (ep, " (encoder frozen)" if frozen else "", history[-1]["loss"], secs, history[-1]["pictures_per_second"]))
+        record_point(led, "epoch_s", ep, secs)
+        record_point(led, "train.loss", ep, history[-1]["loss"])
+        record_point(led, "items_per_s", ep, history[-1]["pictures_per_second"])
+        record_point(led, "lr", ep, base * mae.lr_factor(ep * steps - 1, total, lr_warm))    # the schedule's value at the epoch's last step
         speed["pictures_per_second"][str(ep)] = history[-1]["pictures_per_second"]
         speed["compile_mode"] = step.mode if compile_model else None
         save_json(os.path.join(out, "meta.json"), {"px": px, "epochs": epochs, "warm_epochs": warm, "batch": batch,
@@ -435,6 +465,9 @@ def open_pool():
             raise SystemExit("no pool at %s; build the X-ray pool with: python modalities/xray/eval/mae_xr.py pool" % p)
     with open(XR_JSON, encoding="utf-8") as f:
         xj = json.load(f)
+    if "test_copies" not in xj:
+        raise SystemExit("%s was built before the test-copy check (copies.py, 2026-10-13): it holds FracAtlas development "
+                         "pictures that are its test pictures under other names; rebuild the pool" % XR_POOL)
     with open(simsiam.POOL_JSON, encoding="utf-8") as f:
         chest_counts = json.load(f)
     chest = simsiam.open_pool()
@@ -466,7 +499,7 @@ def pretrain_xr(version, epochs, batch, card_gb, until=None, pool_on_card=False,
                            "xr_repeat": XR_REPEAT, "chest_rows": n_chest, "xr_rows": len(pool) - n_chest,
                            "start_sha256": start_sha})
         hist = fit_xr(pool, n_chest, out, start, start_sha, epochs, batch, pool_info, until=until, pool_on_card=pool_on_card,
-                      compile_model=compile_model)
+                      compile_model=compile_model, led=led)
         if not hist:
             print("nothing to do: the run is already past epoch %s" % (until,), flush=True)
             return

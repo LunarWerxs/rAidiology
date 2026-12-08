@@ -230,11 +230,6 @@ def operating_point(candidates, threshold, annotations=None, excluded=None, seri
                 tp=tp, fp=fp, n_candidates=m['n_cand'], threshold=threshold)
 
 
-def sensitivity_at_fp(result, fp_per_scan):
-    """Sensitivity of a score() result at the given false positives per scan (interpolated on the curve)."""
-    return float(np.interp(fp_per_scan, result['fps'], result['sens']))
-
-
 def _fmt(res):
     lines = ['CPM %.4f' % res['cpm']]
     boot = res.get('boot')

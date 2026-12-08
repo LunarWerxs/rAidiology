@@ -95,8 +95,13 @@ SETTINGS = {
     "pos_weight": "BCE pos_weight per finding = negatives/positives of the training rows, clipped to [1, 20]",
     "ordinal": "true: learn the grades as cumulative logits (31 outputs); present = step 0; default false is v1",
     "cache_size": "512: train and read from taix_512.u8 (the pictures' own size); absent is the 384 cache",
-    "init": "our own from-scratch chest reader whose trunk starts this net: \"chest-v103\", or idea 40's self-taught trunk "
+    "init": "our own from-scratch chest reader whose trunk starts this net: \"chest-v103\", \"chest-v118\" (512 wide: needs "
+            "widths [32, 64, 128, 512, 512]), or idea 40's self-taught trunk "
             "\"chest-ssl-v1\" (last epoch) or \"chest-ssl-v1-e15\" (epoch 15); absent by default; the head stays fresh",
+    "widths": "ChestNet's five level widths, as reader.py's setting (e.g. [32, 64, 128, 512, 512], NIH's v118); absent is "
+              "reader.CFG's [32, 64, 128, 256, 256] (idea 150)",
+    "patience": "epochs without a better early-stop AUROC before training stops, as reader.py's setting (24 with --epochs 24: "
+                "all 24 epochs, v118's recipe); absent is reader.CFG's 3 (idea 150)",
     "train_share": "a share in (0, 1] of the train split's training PATIENTS kept (seeded, the same patients for every version), "
                    "after the early-stop split; the early-stop rows stay as they are; absent is all of them (idea 40's gate A uses 0.1)",
 }
@@ -104,6 +109,7 @@ SETTINGS = {
 # from the bench's reserved peak plus 1 GB)
 CARD_GB = float(os.environ.get("RAIDIOLOGY_TAIX_CARD_GB", "3.5"))
 INITS = {"chest-v103": os.path.join(paths.WORK, "eval", "chest", "reader-v103", "fold0.pt"),
+         "chest-v118": os.path.join(paths.WORK, "eval", "chest", "reader-v118", "fold0.pt"),
          "chest-ssl-v1": os.path.join(paths.WORK, "eval", "chest", "ssl-v1", "trunk.pt"),
          "chest-ssl-v1-e15": os.path.join(paths.WORK, "eval", "chest", "ssl-v1", "trunk_e15.pt")}
 # The ordinal head, finding-major in FINDINGS' order: heart has 3 steps (grades 0-3), the other seven 4 (grades 0-4).
@@ -624,7 +630,7 @@ def fingerprint_of(version, epochs, batch, settings, cfg, cache):
                                   "seed": SEED, "cache": cache}, sort_keys=True))
 
 
-def fit(reader, pix, truth, tr, es, settings, epochs, batch, cfg, partial=None, fingerprint=None, grades=None):
+def fit(reader, pix, truth, tr, es, settings, epochs, batch, cfg, partial=None, fingerprint=None, grades=None, led=None):
     """Train on rows `tr`, keep the epoch with the best mean AUROC on rows `es`; returns (net, info). With `partial`
     a checkpoint is saved after every epoch and mid-epoch when core.ckpt.Every is due, and a matching one is continued.
     `truth` is the (N, 8) present truth; with settings["ordinal"] the targets are ordinal_targets(`grades`) instead."""
@@ -700,17 +706,26 @@ def fit(reader, pix, truth, tr, es, settings, epochs, batch, cfg, partial=None, 
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
+            if led is not None:
+                led.items(len(rows), "pictures")
             total += loss.detach().double() * len(rows)
             pace.rest(time.time() - began)
             began = time.time()
             done_b += 1
+            if led is not None and ((ep - 1) * len(all_parts) + done_b) % 50 == 0:
+                led.point("train.loss@step", (ep - 1) * len(all_parts) + done_b, float(loss))
             if partial and done_b < len(all_parts) and every.due():
                 save_part(ep, done_b, order=order, total=float(total), ep_secs=time.time() - t0)
+        lr_ep = opt.param_groups[0]["lr"]
         sched.step()
         z_es = predict(reader, net, pix, truth, es, mean, sd, batch, px, n_out)
         v, _ = reader.mean_auroc(present_logits(z_es, ordinal), truth[es])
         took.append(time.time() - t0)
         print("  epoch %2d  loss %.4f  early-stop auroc %.4f  %.0f s" % (ep, float(total) / len(tr), v, took[-1]), flush=True)
+        if led is not None:
+            led.point("train.loss", ep, float(total) / len(tr)).point("val.auroc", ep, v)
+            led.point("lr", ep, lr_ep).point("epoch_s", ep, took[-1])
+            led.point("items_per_s", ep, len(tr) / took[-1])
         stop_now = False
         if v > best + 1e-4:
             best, since = v, 0
@@ -751,6 +766,11 @@ def parse_settings(items):
         raise SystemExit("unknown init %r: known are %s" % (s["init"], ", ".join(sorted(INITS))))
     if "cache_size" in s and (type(s["cache_size"]) is not int or s["cache_size"] not in CACHE_SIZES):
         raise SystemExit("cache_size must be 384 or 512, not %r" % (s["cache_size"],))
+    if "widths" in s and (not isinstance(s["widths"], list) or len(s["widths"]) != 5
+                          or any(isinstance(c, bool) or not isinstance(c, int) or c <= 0 for c in s["widths"])):
+        raise SystemExit("widths must be a list of exactly 5 positive whole numbers, not %r" % (s["widths"],))
+    if "patience" in s and (isinstance(s["patience"], bool) or not isinstance(s["patience"], int) or s["patience"] < 1):
+        raise SystemExit("patience must be a positive whole number of epochs, not %r" % (s["patience"],))
     if "train_share" in s and (isinstance(s["train_share"], bool) or not isinstance(s["train_share"], (int, float))
                                or not 0 < s["train_share"] <= 1):
         raise SystemExit("train_share must be a number above 0 and at most 1, not %r" % (s["train_share"],))
@@ -775,6 +795,8 @@ def train(version, epochs, batch, settings):
     os.makedirs(out, exist_ok=True)
     setup_card(reader, "taix train v%d" % version)
     cfg = dict(reader.CFG)
+    if "patience" in settings:              # absent: the cfg, and so the fingerprint, is what it was
+        cfg["patience"] = settings["patience"]
     torch.manual_seed(SEED)
     t, pix = load_table(settings)
     split = t["split"]
@@ -804,7 +826,7 @@ def train(version, epochs, batch, settings):
         else:
             partial = os.path.join(out, "partial.pt")
             net, info = fit(reader, pix, t["truth"], tr, es, settings, epochs, batch, cfg, partial=partial, fingerprint=fp,
-                            grades=t["grades"])
+                            grades=t["grades"], led=led)
             torch.save({"state": net.state_dict(), "cfg": cfg, "info": info, "settings": settings, "fingerprint": fp}, model)
             from core import ckpt
             ckpt.clear_partial(partial)
@@ -985,6 +1007,15 @@ def selftest():
     # init: absent unless given, known names only; the trunk is copied, the head stays fresh
     assert parse_settings([]) == {}
     assert parse_settings(['init="chest-v103"']) == {"init": "chest-v103"}
+    # idea 150: NIH's wide recipe; absent, nothing changes
+    assert parse_settings(["widths=[32,64,128,512,512]", "patience=24", 'init="chest-v118"']) ==         {"widths": [32, 64, 128, 512, 512], "patience": 24, "init": "chest-v118"}
+    for bad in (["widths=[32,64,128,512]"], ["widths=[32,64,128,512,true]"], ["patience=0"], ["patience=2.5"]):
+        try:
+            parse_settings(bad)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("%s got through" % bad)
     try:
         parse_settings(['init="nope"'])
     except SystemExit:

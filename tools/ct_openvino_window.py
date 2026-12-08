@@ -103,6 +103,18 @@ def main():
     readers, about = {}, {}
     weights = os.path.join(s.model_dir(a.version), "fold%d.pt" % a.fold)
     int8 = os.path.join(ROOT, "work", "ov", "v%d" % a.version, "fold%d.%s.xml" % (a.fold, a.graph))
+    readers, about = _build_readers(arms, net, patch, a, int8, weights)
+    with ledger.run("segmenter", "window on a processor v%d fold %d" % (a.version, a.fold)) as led:
+        led.settings_from({"layout": s.CPU_LAYOUT, "arms": ",".join(arms), "windows": len(wins),
+                           "threads": torch.get_num_threads()})
+        for arm in arms:
+            readers[arm](wins[0])             # warm-up, untimed
+        seconds, differ, worst = _time_arms(arms, wins, readers)
+        _report(led, arms, wins, scans, seconds, differ, worst, about)
+
+
+def _build_readers(arms, net, patch, a, int8, weights):
+    readers, about = {}, {}
     for arm in arms:
         if arm.startswith("torch"):
             readers[arm] = torch_arm(net, arm == "torch_bf16")
@@ -110,42 +122,45 @@ def main():
             readers[arm], about[arm] = ov_arm(net, patch, "bf16" if arm.endswith("bf16") else "f32", int8, weights)
         else:
             readers[arm], about[arm] = ov_arm(net, patch, arm.split("_")[1])
-    with ledger.run("segmenter", "window on a processor v%d fold %d" % (a.version, a.fold)) as led:
-        led.settings_from({"layout": s.CPU_LAYOUT, "arms": ",".join(arms), "windows": len(wins),
-                           "threads": torch.get_num_threads()})
+    return readers, about
+
+
+def _time_arms(arms, wins, readers):
+    seconds = {arm: [] for arm in arms}
+    differ = {arm: [] for arm in arms}
+    worst = {arm: 0.0 for arm in arms}
+    for i, w in enumerate(wins):
+        order = arms[i % len(arms):] + arms[:i % len(arms)]
+        got = {}
+        for arm in order:
+            t0 = time.perf_counter()
+            got[arm] = readers[arm](w)
+            seconds[arm].append(time.perf_counter() - t0)
+        ref = got["torch_f32"]
+        best = ref.argmax(dim=0)
         for arm in arms:
-            readers[arm](wins[0])             # warm-up, untimed
-        seconds = {arm: [] for arm in arms}
-        differ = {arm: [] for arm in arms}
-        worst = {arm: 0.0 for arm in arms}
-        for i, w in enumerate(wins):
-            order = arms[i % len(arms):] + arms[:i % len(arms)]
-            got = {}
-            for arm in order:
-                t0 = time.perf_counter()
-                got[arm] = readers[arm](w)
-                seconds[arm].append(time.perf_counter() - t0)
-            ref = got["torch_f32"]
-            best = ref.argmax(dim=0)
-            for arm in arms:
-                differ[arm].append(float((got[arm].argmax(dim=0) != best).float().mean()))
-                worst[arm] = max(worst[arm], float((got[arm].float() - ref).abs().max()))
-        base = float(np.median(seconds["torch_bf16"])) if "torch_bf16" in arms else None
-        print("%d windows of %d scan(s), %s layout for PyTorch, %d threads" % (
-            len(wins), len(scans), s.CPU_LAYOUT, torch.get_num_threads()))
-        for arm in arms:
-            med = float(np.median(seconds[arm]))
-            led.number("%s_s_per_window" % arm, med, "s")
-            led.number("%s_voxels_differing_from_fp32" % arm, float(np.mean(differ[arm])))
-            led.number("%s_largest_probability_difference" % arm, worst[arm])
-            extra = about.get(arm, {})
-            print("  %-10s %.3f s a window (median; mean %.3f)%s, likeliest class differs from fp32 on %.5f%% "
-                  "of voxels, largest probability difference %.4f%s" % (
-                      arm, med, float(np.mean(seconds[arm])),
-                      "" if base is None or arm == "torch_bf16" else ", %.2fx torch_bf16" % (base / med),
-                      100 * float(np.mean(differ[arm])), worst[arm],
-                      "" if not extra else "  [%s]" % ", ".join("%s %s" % (k, ("%.1f" % v) if isinstance(v, float) else v)
-                                                              for k, v in extra.items())))
+            differ[arm].append(float((got[arm].argmax(dim=0) != best).float().mean()))
+            worst[arm] = max(worst[arm], float((got[arm].float() - ref).abs().max()))
+    return seconds, differ, worst
+
+
+def _report(led, arms, wins, scans, seconds, differ, worst, about):
+    base = float(np.median(seconds["torch_bf16"])) if "torch_bf16" in arms else None
+    print("%d windows of %d scan(s), %s layout for PyTorch, %d threads" % (
+        len(wins), len(scans), s.CPU_LAYOUT, torch.get_num_threads()))
+    for arm in arms:
+        med = float(np.median(seconds[arm]))
+        led.number("%s_s_per_window" % arm, med, "s")
+        led.number("%s_voxels_differing_from_fp32" % arm, float(np.mean(differ[arm])))
+        led.number("%s_largest_probability_difference" % arm, worst[arm])
+        extra = about.get(arm, {})
+        print("  %-10s %.3f s a window (median; mean %.3f)%s, likeliest class differs from fp32 on %.5f%% "
+              "of voxels, largest probability difference %.4f%s" % (
+                  arm, med, float(np.mean(seconds[arm])),
+                  "" if base is None or arm == "torch_bf16" else ", %.2fx torch_bf16" % (base / med),
+                  100 * float(np.mean(differ[arm])), worst[arm],
+                  "" if not extra else "  [%s]" % ", ".join("%s %s" % (k, ("%.1f" % v) if isinstance(v, float) else v)
+                                                          for k, v in extra.items())))
 
 
 if __name__ == "__main__":

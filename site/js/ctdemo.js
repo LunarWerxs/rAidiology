@@ -91,7 +91,9 @@ export function mountCtDemo(box, opts = {}) {
     s.textContent = t;
     credit.append(s, ' ');
   }
-  box.append(lightbox, bar, link, credit);
+  const hint = make('p', 'ctdemo__hint');
+  hint.textContent = 'Play the slices, step with the arrows, or drag the slider.';
+  box.append(lightbox, bar, hint, link, credit);
   box.tabIndex = 0;
   box.setAttribute('role', 'group');
   box.setAttribute('aria-label', 'Sample CT scan. Use the arrow keys to move through the slices.');
@@ -299,8 +301,12 @@ export function mountCtDemo(box, opts = {}) {
     show(mid(), false);
     if (prefersReducedMotion()) restingOutline();
     if ('IntersectionObserver' in window) {
+      // The sweep starts only after the card has been in view for 3 s, so it never moves while the visitor is still reading.
+      let wait = 0;
       io = new IntersectionObserver((entries) => {
-        if (entries.some((en) => en.isIntersecting)) { io.disconnect(); begin(); }
+        const seen = entries.some((en) => en.isIntersecting);
+        clearTimeout(wait);
+        if (seen) wait = setTimeout(() => { io.disconnect(); if (auto && !dead) begin(); }, 3000);
       }, { threshold: 0.4 });
       io.observe(box);
     } else {

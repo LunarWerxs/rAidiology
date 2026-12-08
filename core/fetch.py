@@ -1051,6 +1051,62 @@ def series_meta(uid, ctx):
     return None
 
 
+def tcia_tree(name, project, dest, allowed, files=(), workers=8, modalities=None, after=None):
+    """A whole TCIA collection (its NBIA series, one zip each) unpacked as <dest>/<patient>/<series uid>/<image>.dcm, plus each
+    (url, file name) of `files` under <dest>/files/. `modalities` (e.g. ("CR", "DX")) keeps only the series of those modalities
+    (the licence is still read from every series). `after(series_folder)` runs on each series once unpacked and checked, before its
+    .done marker (a set too big for the drive turns each series into small pictures there and deletes the DICOM). For a fleet box that has no working copy; a series already unpacked
+    (its .done marker) is skipped, so a retry resumes. The licence is read live and must be one of `allowed`."""
+    ctx = SetContext(name)
+    base, rows = nbia_series(project, ctx)
+    if not rows:
+        raise FetchError("%s: NBIA has no collection %r" % (name, project))
+    for lic in {r.get("LicenseName") for r in rows.values()}:
+        check_licence(name, lic, allowed)
+    if modalities:
+        rows = {u: r for u, r in rows.items() if r.get("Modality") in modalities}
+        log("%s: %d series of modality %s" % (name, len(rows), "/".join(modalities)))
+    os.makedirs(os.path.join(dest, "files"), exist_ok=True)
+    for url, fname in files:
+        fp = os.path.join(dest, "files", fname)
+        if not os.path.exists(fp):
+            with open(fp, "wb") as fh:
+                fh.write(get_bytes(_site(url), ctx))
+
+    def one(uid):
+        row = rows[uid]
+        out = os.path.join(dest, row["PatientID"], uid)
+        if os.path.exists(os.path.join(out, ".done")):
+            return 0
+        os.makedirs(out, exist_ok=True)
+        tmp = out + ".zip"
+        with opened(base + "getImageWithMD5Hash?SeriesInstanceUID=" + uid, ctx, timeout=600, bulk=True) as r, open(tmp, "wb") as fh:
+            shutil.copyfileobj(r, fh, 1 << 20)
+        with zipfile.ZipFile(tmp) as z:
+            n = 0
+            for m in z.namelist():
+                if m.lower().endswith(".dcm"):
+                    with z.open(m) as src, open(os.path.join(out, os.path.basename(m)), "wb") as dst:
+                        shutil.copyfileobj(src, dst, 1 << 20)
+                    n += 1
+        os.remove(tmp)
+        if n != int(row["ImageCount"]):
+            raise FetchError("%s: series %s holds %d images, NBIA lists %s" % (name, uid, n, row["ImageCount"]))
+        if after:
+            after(out)
+        open(os.path.join(out, ".done"), "w").close()
+        return n
+
+    done = pics = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        for n in pool.map(one, list(rows)):
+            done, pics = done + 1, pics + n
+            if done % 100 == 0:
+                log("%s: %d of %d series" % (name, done, len(rows)))
+    log("%s: %d series, %d images new" % (name, len(rows), pics))
+    return len(rows)
+
+
 def _download_bytes(d):
     """A TCIA download's own size estimate in bytes (its size and unit), 0 when it gives none."""
     unit = {"kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12}.get(str(d.get("download_size_unit")).lower(), 0)

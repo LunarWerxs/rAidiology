@@ -309,11 +309,13 @@ def lr_factor(step, cfg):
     return 0.5 * (1 + math.cos(math.pi * min(done, 1.0)))
 
 
-def train_net(scans, cfg, seed, tag, partial=None, fingerprint=None):
+def train_net(scans, cfg, seed, tag, partial=None, fingerprint=None, led=None, fold=None):
     """Train a fresh net on `scans`; returns (net, seconds, peak card GB, seconds per step).
 
     With `partial` (a path) and `fingerprint`, a partial checkpoint is saved there every cfg["save_every"]
-    steps, and a partial checkpoint with the same fingerprint is continued from its next step."""
+    steps, and a partial checkpoint with the same fingerprint is continued from its next step.
+    With `led` (the ledger run), the loss and learning rate at each log line go into its curves, prefixed
+    `fold<k>.` when `fold` is given, since one run trains several folds."""
     torch.manual_seed(seed)
     gen = torch.Generator(device=DEV).manual_seed(seed)
     net = build(cfg).train()
@@ -357,6 +359,8 @@ def train_net(scans, cfg, seed, tag, partial=None, fingerprint=None):
         torch.nn.utils.clip_grad_norm_(net.parameters(), cfg["clip"])
         opt.step()
         sched.step()
+        if led is not None:
+            led.items(n, "cubes")
         running = running + loss.detach()
         seen += 1
         if step % SYNC_EVERY == 0 or step == cfg["steps"]:
@@ -369,6 +373,10 @@ def train_net(scans, cfg, seed, tag, partial=None, fingerprint=None):
             print("  %s step %d of %d, loss %.4f, %.1f s per 100 steps, using %.0f%% of the card"
                   % (tag, step, cfg["steps"], running / seen, 100 * (now - log_t) / seen, 100 * pace.used()),
                   flush=True)
+            if led is not None:
+                pre = "" if fold is None else "fold%d." % fold
+                led.point(pre + "train.loss@step", step, running / seen)
+                led.point(pre + "lr", step, opt.param_groups[0]["lr"])
             log_t, running, seen = now, 0.0, 0
         if partial and step % cfg["save_every"] == 0 and step < cfg["steps"]:
             peak_now = max(prior_peak, torch.cuda.max_memory_allocated() / 2 ** 30) if DEV.type == "cuda" else float("nan")
@@ -538,7 +546,7 @@ def train(a):
                 print("fold %d: resumed from %s (no training)" % (k, path), flush=True)
             else:
                 net, train_secs[k], peak, _ = train_net(mine, cfg, 1000 * int(cfg["seed"]) + k + 1,
-                                                        "fold %d" % k, partial, fp)
+                                                        "fold %d" % k, partial, fp, led=led, fold=k)
                 torch.save({"state": net.state_dict(), "cfg": cfg, "fingerprint": fp,
                             "seconds": train_secs[k], "peak_gb": peak}, path)
                 if os.path.exists(partial):

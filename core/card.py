@@ -34,7 +34,9 @@ SHORT_MAX_MIN = 20    # a job that holds the card this many minutes or less may 
 
 
 def require_card(device, torch):
-    if device.type == "cuda" or os.environ.get("RAIDIOLOGY_DEVICE", "").strip() == "cpu":
+    if device.type == "cuda" and torch.cuda.is_available():
+        return
+    if os.environ.get("RAIDIOLOGY_DEVICE", "").strip() == "cpu":
         return
     raise SystemExit(
         "No graphics card is in use (torch %s, built for CUDA %s). Training on the processor is about "
@@ -52,6 +54,20 @@ def require_card(device, torch):
 # file named after the process, so a crashed process's share frees itself: a lease whose process is
 # gone is deleted when seen.
 
+def _main_checkout(root):
+    """The main checkout of a linked git worktree (its .git is a file: "gitdir: <main>/.git/worktrees/<name>"), else
+    root itself."""
+    g = os.path.join(root, ".git")
+    if os.path.isfile(g):
+        with open(g, encoding="utf-8") as fh:
+            line = fh.readline().strip()
+        if line.startswith("gitdir:"):
+            parts = line[len("gitdir:"):].strip().replace("\\", "/").split("/.git/worktrees/")
+            if len(parts) == 2 and parts[0]:
+                return os.path.normpath(parts[0])
+    return root
+
+
 def _lease_dir():
     d = os.environ.get("RAIDIOLOGY_CARD_DIR")
     if d:
@@ -61,7 +77,12 @@ def _lease_dir():
     except ImportError:     # run as `python core/card.py`: the repository root is not on the path yet
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         from core import paths
-    return os.path.join(paths.WORK, "card")
+    if os.environ.get("RAIDIOLOGY_WORK"):
+        return os.path.join(paths.WORK, "card")
+    # The card is the machine's, not the checkout's: a linked worktree leases in the main checkout's work/card.
+    # 2026-10-13 08:58:13, idea 162's run from wt-detector-twin leased in that worktree's own work/card, blind to
+    # queue211b's lease in main's, and stopped only because its picture cache was missing.
+    return os.path.join(_main_checkout(paths.ROOT), "work", "card")
 
 
 def _alive(pid):
@@ -211,7 +232,7 @@ def _waiters(directory, skip_pid=None):
 # The timeout still runs from the real call, so a since from hours ago never times a call out at once.
 
 def _acquire(gb, name, budget_gb, free_gb, directory, poll_s, timeout_s, pid, say=print, short_min=None,
-             since=None):
+             since=None, stuck_s=600):
     """The lease logic with the budget and the free-memory reading injected (`free_gb()` returns the
     card's free GiB, or None to skip that guard). Returns the lease file's path once it is held."""
     if gb > budget_gb + 1e-9:
@@ -272,10 +293,21 @@ def _acquire(gb, name, budget_gb, free_gb, directory, poll_s, timeout_s, pid, sa
             wait("turn", "card lease: %s wants %g GB%s and lets %s (%g GB, waiting longer)%s go first" % (
                 name, gb, as_short, head[1], head[2],
                 " and %d more" % (len(older) - 1) if len(older) > 1 else ""))
+    stuck_since = None
     while free_gb is not None:      # 2. the card really has the room (a process that predates leases)
         free = free_gb()
         if free is None or free >= gb:
             break
+        # 2026-10-14: with no other lease held, no job of ours will give the room back. The desktop held 2.35 GB, a 9.8 GB
+        # lease saw 9.4 free and window `next` would have spent the night waiting; after stuck_s of that it fails
+        # with the shortfall, so the queue moves on.
+        with _Lock(directory):
+            others = _live_leases(directory, skip_pid=pid)
+        stuck_since = None if others else (stuck_since or time.time())
+        if stuck_since is not None and time.time() - stuck_since >= stuck_s:
+            release(path)
+            raise SystemExit("card lease: %s wants %g GB but only %.1f GB of the card is free and no other lease holds "
+                             "any: lower its ceiling or free the desktop's card memory" % (name, gb, free))
         try:
             wait("free", "card lease: %s wants %g GB but only %.1f GB of the card is free (budget %g GB)" % (
                 name, gb, free, budget_gb))
@@ -344,12 +376,33 @@ def waited_seconds():
     return _WAITED
 
 
+def _timeout_from_env():
+    """RAIDIOLOGY_CARD_TIMEOUT_MIN as seconds, or None (wait as long as it takes) when unset or unreadable."""
+    env = os.environ.get("RAIDIOLOGY_CARD_TIMEOUT_MIN", "").strip()
+    try:
+        return float(env) * 60 if env else None
+    except ValueError:
+        return None
+
+
+def _say_now(text):
+    # a waiting job's reason reaches its log at once: stdout to a file is block-buffered, and on 2026-10-13 a bench
+    # waited 18 minutes on the free-memory check with an empty log
+    print(text, flush=True)
+
+
 def _take(gb, name, budget_gb, poll_s, timeout_s, short_min):
-    """Wait for the share and return the lease file's path, or None when there is no card."""
+    """Wait for the share and return the lease file's path, or None when there is no card.
+
+    2026-10-13: a queue step can bound its wait with RAIDIOLOGY_CARD_TIMEOUT_MIN when the caller gives no timeout; the
+    mae bench asked for 10.09 GB while the desktop held 1.8 GB (9.91 free) and would have waited for ever, holding the
+    overnight chain behind it."""
     global _WAITED
     total_gb = card_total_gb()
     if total_gb is None:
         return None
+    if timeout_s is None:
+        timeout_s = _timeout_from_env()
     if budget_gb is None:
         env = os.environ.get("RAIDIOLOGY_CARD_BUDGET_GB", "").strip()
         budget_gb = float(env) if env else total_gb - DESKTOP_GB
@@ -360,7 +413,7 @@ def _take(gb, name, budget_gb, poll_s, timeout_s, short_min):
     t0 = time.time()
     try:
         return _acquire(gb + CUDA_OVERHEAD_GB, name, budget_gb, _free_gb, _lease_dir(), poll_s, timeout_s,
-                        os.getpid(), short_min=short_min)
+                        os.getpid(), say=_say_now, short_min=short_min)
     finally:
         _WAITED += max(0.0, time.time() - t0)
 
@@ -500,6 +553,25 @@ def _selftest_hold():
 
 def selftest():
     import tempfile
+    saved = os.environ.get("RAIDIOLOGY_CARD_TIMEOUT_MIN")
+    try:
+        for val, want in (("10", 600.0), ("", None), ("soon", None)):
+            os.environ["RAIDIOLOGY_CARD_TIMEOUT_MIN"] = val
+            assert _timeout_from_env() == want, (val, _timeout_from_env())
+    finally:
+        if saved is None:
+            os.environ.pop("RAIDIOLOGY_CARD_TIMEOUT_MIN", None)
+        else:
+            os.environ["RAIDIOLOGY_CARD_TIMEOUT_MIN"] = saved
+    with tempfile.TemporaryDirectory() as d:
+        # a linked worktree leases in its main checkout's folder; a main checkout (a .git folder) in its own
+        main, wt = os.path.join(d, "main"), os.path.join(d, "wt")
+        os.makedirs(os.path.join(main, ".git", "worktrees", "wt"))
+        os.makedirs(wt)
+        with open(os.path.join(wt, ".git"), "w", encoding="utf-8", newline="") as fh:
+            fh.write("gitdir: %s/.git/worktrees/wt\n" % main.replace(os.sep, "/"))
+        assert _main_checkout(wt) == os.path.normpath(main), _main_checkout(wt)
+        assert _main_checkout(main) == main and _main_checkout(d) == d
     with tempfile.TemporaryDirectory() as d:
         os.environ["RAIDIOLOGY_CARD_DIR"] = d
         me, parent = os.getpid(), os.getppid()
@@ -539,6 +611,14 @@ def selftest():
         else:
             raise AssertionError("free-memory guard did not wait")
         assert not os.path.exists(os.path.join(d, "%d.json" % (me + 4000002))), "lease kept after timeout"
+        # with no other lease held and no timeout, a share the card can never fit fails after stuck_s, not never
+        try:
+            _acquire(1, "stuck", 10, lambda: 0.5, d, 0.05, None, me + 4000020, say, stuck_s=0.2)
+        except SystemExit as e:
+            assert "no other lease holds" in str(e), "reason not named: %s" % e
+        else:
+            raise AssertionError("a lease that can never fit waited for ever")
+        assert not os.path.exists(os.path.join(d, "%d.json" % (me + 4000020))), "lease kept after giving up"
         # (e) an older waiter (the parent's ticket for 6) goes first: with 3 held, a younger 3 would fit
         # (6 of 10) but leave no room for the 6, so it waits; a younger 1 leaves room (3 + 1 + 6) and goes
         held = os.path.join(d, "%d.json" % me)

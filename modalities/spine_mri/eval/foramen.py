@@ -10,6 +10,7 @@ the expert boxes with an ordinal head (3 cumulative logits, P(grade > k)).
     python foramen.py train --version N [--folds 0,1] [--epochs E] [--set key=<json>]
                                      idea 34: --set 'init="disc-v133"' starts the body from our own disc grader
                                      idea 78: --set ema=0.995 keeps an exponential moving average of the weights; the stop set picks among the averaged weights
+                                     idea 149: --set 'loss="corn"' trains the head with CORN (conditional ordinal loss, below)
     python foramen.py compare --base 1,11 --new 2,12  idea 34: two-seed gain over the base, KEPT or NOT KEPT, the gate
     python foramen.py test  --version N              opened once, only after an OPENS TEST verdict
     python foramen.py test  --versions 2,12          idea 34: the ten nets (five folds x two versions), after compare
@@ -22,6 +23,15 @@ PNG's own size (read from its header) to the DICOM's rows x columns; where they 
 the map is the identity. The crop's neighbours are found by slice position along the slice normal
 (ImagePositionPatient . normal of ImageOrientationPatient); a file without a position falls back to
 InstanceNumber.
+
+Idea 149, CORN (Shi, Cao and Raschka, "Deep neural networks for rank-consistent ordinal regression based on
+conditional probabilities", Pattern Analysis and Applications 2023): with --set 'loss="corn"' the same 3 head logits
+are conditional: logit k is trained only on the foramina with grade >= k (k = 0: all), target 1[grade > k], the mean
+binary cross-entropy over the included (foramen, k) pairs; P(grade > k) = the product over j <= k of sigmoid(logit j).
+predict() is the one place a net's output leaves the net, and it turns a CORN version's logits into cumulative logits
+(cum_logits: logit of P(grade > k)) from the version's own cfg, so decode, the out-of-fold z0..z2 columns, the test
+files and every read of many versions get the same 3 cumulative logits as today, read with a plain sigmoid. The cfg
+(cfg.json, the ledger settings) holds loss="corn"; without the setting the key is absent and nothing changes.
 """
 import argparse
 import io
@@ -31,6 +41,7 @@ import re
 import struct
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 os.environ.setdefault("KMP_BLOCKTIME", "1")
@@ -56,7 +67,11 @@ CFG = {"width": 32, "epochs": 40, "batch": 64, "lr": 2e-3, "weight_decay": 1e-4,
        "drop": 0.3, "flip": 0.0, "seed": 0}
 LEASE_GB = 1.5
 MARKER = "test_opened.json"
+# One scan filed under two patient numbers: 8 slice pictures of 0329 (10) are 0321's (14), pixel for pixel (16 px r 0.999+,
+# 2026-10-13; no other two patients share a slice). 0321 is in fold 0, 0329 in fold 2; neither is on the test list.
+SAME_PATIENT = {"0321": "0329", "0329": "0321"}
 INITS = {"disc-v133": os.path.join("disc-grader-v133", "fold0.pt")}   # idea 34; under paths.MODELS, never in CFG
+LOSSES = ("corn",)                    # idea 149; absent from CFG: no `loss` key is today's independent binary loss
 # Which of the disc grader's 10 input channels are T2 planes (crops.py + grader.py, read 2026-10-05):
 # crops.crop() returns x of shape (2, PLANES, H, W) with x[0] = T2 and x[1] = T1 (crops.py lines 81-91), five planes
 # (PLANES = 5) along the left-right axis, plane 2 the centre (grid(): w = (arange(5) - 2) * 3.3 mm, line 76).
@@ -404,7 +419,8 @@ def cmd_prepare(a):
 # ---- scores -----------------------------------------------------------------------------------------------
 
 def decode(z):
-    """Grade = how many of the 3 cumulative probabilities P(grade > k) are above 0.5."""
+    """Grade = how many of the 3 cumulative probabilities P(grade > k) are above 0.5. z: cumulative logits, as
+    predict() returns them (a CORN version's already turned by cum_logits)."""
     z = np.asarray(z, dtype=np.float64)
     return (1.0 / (1.0 + np.exp(-z)) > 0.5).sum(1).astype(int)
 
@@ -500,9 +516,23 @@ def paired_boot_diff(new, base, n=2000, seed=0):
 
 def mean_prob_decode(zs):
     """The ten-net read: the mean of the nets' cumulative probabilities P(grade > k) and the grade they give.
-    zs: list of (n, 3) logits. Returns (probabilities (n, 3), grades (n,))."""
+    zs: list of (n, 3) cumulative logits (predict's output, the saved z0..z2). Returns (probabilities (n, 3), grades (n,))."""
     p = np.mean([1.0 / (1.0 + np.exp(-np.asarray(z, np.float64))) for z in zs], 0)
     return p, (p > 0.5).sum(1).astype(int)
+
+
+def cum_logits(z, loss=None):
+    """The head's (n, 3) output as cumulative logits, logit P(grade > k): the one place a version's loss decides how its
+    logits are read (predict calls it). Today's loss (None): the logits are already cumulative, returned as given.
+    CORN (idea 149): the logits are conditional, P(grade > k) = prod_{j <= k} sigmoid(z_j) (Shi, Cao and Raschka 2023),
+    so log P = cumsum(log sigmoid(z)) and the logit is log P - log(1 - P), in float64."""
+    if loss is None:
+        return z
+    assert loss == "corn", loss
+    lp = np.minimum(np.cumsum(-np.logaddexp(0.0, -np.asarray(z, np.float64)), 1), -1e-300)   # log P(grade > k) < 0
+    with np.errstate(divide="ignore"):                         # np.where computes both branches; the kept one is finite
+        l1p = np.where(lp > -np.log(2.0), np.log(-np.expm1(lp)), np.log1p(-np.exp(lp)))       # log(1 - P), stably
+    return lp - l1p
 
 
 def may_open_test_many(versions, root=None):
@@ -550,7 +580,24 @@ def make_net(cfg):
             oh = F.one_hot(level, len(LEVELS)).to(f.dtype)
             return self.head(self.drop(torch.cat([f, oh, side[:, None].to(f.dtype)], 1)))
 
-    return Net(cfg["width"], cfg["drop"])
+    net = Net(cfg["width"], cfg["drop"])
+    net.loss = cfg.get("loss")          # idea 149: how predict reads the head; a plain attribute, not in the state_dict
+    return net
+
+
+def ordinal_loss(z, y, loss=None):
+    """The training loss of the (n, 3) float logits z on grades y (long, 0-3). Today's (None): a binary cross-entropy on
+    each cumulative logit, target 1[grade > k], the mean over all n x 3. CORN (idea 149, Shi, Cao and Raschka 2023):
+    logit k only on the cases with grade >= k (k = 0: all), target 1[grade > k], the mean over the included pairs."""
+    import torch
+    import torch.nn.functional as F
+    cum = torch.stack([(y > j).to(z.dtype) for j in range(3)], 1)         # float32 in training, as before
+    if loss is None:
+        return F.binary_cross_entropy_with_logits(z, cum)
+    assert loss == "corn", loss
+    keep = torch.stack([(y >= j).float() for j in range(3)], 1)     # k = 0 keeps every case
+    each = F.binary_cross_entropy_with_logits(z, cum, reduction="none")
+    return (each * keep).sum() / keep.sum()
 
 
 def load_init(net, name, say=print, models=None):
@@ -603,6 +650,8 @@ def prep(u8, dev):
 
 
 def predict(net, X, lv, sd, dev, batch=256):
+    """The net's cumulative logits on X: its head's output read through cum_logits by the version's own loss
+    (net.loss, from its cfg), so every caller (the stop set, oof files, test reads) gets today's meaning."""
     import torch
     net.eval()
     res = []
@@ -612,7 +661,7 @@ def predict(net, X, lv, sd, dev, batch=256):
             with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
                 z = net(xb, lv[a:a + batch], sd[a:a + batch])
             res.append(z.float().cpu().numpy())
-    return np.concatenate(res)
+    return cum_logits(np.concatenate(res), getattr(net, "loss", None))
 
 
 def setup_device():
@@ -663,10 +712,15 @@ def ema_step(ema, net, d):
                 e[key].copy_(v)
 
 
-def train_fold(rows, X, k, cfg, dev, say=print):
+def twin_held(rows, k):
+    """True for rows of a patient whose twin (SAME_PATIENT) is in fold k: fold k's net never trains on that scan."""
+    fold_of = dict(zip(rows.patient.astype(str), rows.fold))
+    return np.array([p in SAME_PATIENT and fold_of.get(SAME_PATIENT[p]) == k for p in rows.patient.astype(str)])
+
+
+def train_fold(rows, X, k, cfg, dev, say=print, led=None):
     import copy
     import torch
-    import torch.nn.functional as F
     seed = cfg["seed"] * 100 + k
     torch.manual_seed(seed)
     rng = np.random.RandomState(seed)
@@ -675,8 +729,9 @@ def train_fold(rows, X, k, cfg, dev, say=print):
     rng.shuffle(pats)
     n_stop = max(1, int(round(len(pats) * cfg["early_stop_frac"])))
     stop = set(pats[:n_stop])
-    tr = np.where((rows.fold >= 0) & (rows.fold != k) & ~rows.patient.isin(stop))[0]
-    st = np.where((rows.fold >= 0) & (rows.fold != k) & rows.patient.isin(stop))[0]
+    twin = twin_held(rows, k)                       # not trained or early-stopped on; the draw above is unchanged
+    tr = np.where((rows.fold >= 0) & (rows.fold != k) & ~rows.patient.isin(stop) & ~twin)[0]
+    st = np.where((rows.fold >= 0) & (rows.fold != k) & rows.patient.isin(stop) & ~twin)[0]
     ho = np.where(rows.fold == k)[0]
     Xt, lt, st_, yt = tensors(rows, X, dev, tr)
     Xs, ls, ss, ys = tensors(rows, X, dev, st)
@@ -690,7 +745,9 @@ def train_fold(rows, X, k, cfg, dev, say=print):
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, cfg["lr"], total_steps=steps, pct_start=0.15)
     ys_np = rows.grade.to_numpy()[st]
     best, best_q, best_ep = None, -2.0, -1
+    gstep = 0                                       # the global step, for the ledger's train.loss@step
     for ep in range(cfg["epochs"]):
+        t_ep = time.time()
         net.train()
         perm = torch.as_tensor(rng.permutation(len(tr)), device=dev)
         tot = 0.0
@@ -699,17 +756,25 @@ def train_fold(rows, X, k, cfg, dev, say=print):
             if len(b) < 2:
                 continue
             xb, sb = augment(prep(Xt[b.cpu()], dev), st_[b], rng, cfg["flip"])
-            cum = torch.stack([(yt[b] > j).float() for j in range(3)], 1)
             with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
                 z = net(xb, lt[b], sb)
-            loss = F.binary_cross_entropy_with_logits(z.float(), cum)
+            loss = ordinal_loss(z.float(), yt[b], cfg.get("loss"))
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
+            if led is not None:
+                led.items(len(b), "crops")
             sched.step()
             if ema is not None:
                 ema_step(ema, net, cfg["ema"])
-            tot += float(loss) * len(b)
+            lv = float(loss)
+            tot += lv * len(b)
+            gstep += 1
+            if led is not None and gstep % 50 == 0:     # the loss read above, one point per 50 steps
+                try:
+                    led.point(f"fold{k}.train.loss@step", gstep, lv)
+                except Exception:  # noqa: BLE001  a record never fails the fold
+                    pass
         ev = net if ema is None else ema
         q = qwk(ys_np, decode(predict(ev, Xs.cpu(), ls, ss, dev)))
         if q > best_q:
@@ -718,6 +783,14 @@ def train_fold(rows, X, k, cfg, dev, say=print):
                                                                     " (EMA)" if ema is not None else "",
                                                                     " (crop %g mm)" % cfg["crop_mm"] if "crop_mm" in cfg else "",
                                                                     "  *" if ep == best_ep else ""))
+        if led is not None:                             # values this loop already holds; no new sync
+            try:
+                led.point(f"fold{k}.train.loss", ep, tot / max(len(tr), 1))
+                led.point(f"fold{k}.val.qwk", ep, q)
+                led.point(f"fold{k}.lr", ep, sched.get_last_lr()[0])
+                led.point(f"fold{k}.epoch_s", ep, time.time() - t_ep)
+            except Exception:  # noqa: BLE001  a record never fails the fold
+                pass
     net.load_state_dict(best)
     Xh, lh, sh, _ = tensors(rows, X, dev, ho)
     return net, predict(net, Xh, lh, sh, dev), ho, best_q, best_ep
@@ -731,15 +804,17 @@ def load_oof(vdir):
 
 def build_cfg(epochs, sets):
     """CFG plus --epochs and --set. `init` is known but absent from CFG: it enters the cfg only when given, so a
-    version trained without it keeps exactly today's cfg.json and ledger settings."""
+    version trained without it keeps exactly today's cfg.json and ledger settings (so do ema, crop_mm and loss)."""
     cfg = dict(CFG)
     if epochs:
         cfg["epochs"] = epochs
     for s in sets or []:
         key, val = s.split("=", 1)
-        if key not in cfg and key not in ("init", "ema", "crop_mm"):
-            raise SystemExit("unknown setting %s (known: %s, init, ema, crop_mm)" % (key, ", ".join(CFG)))
+        if key not in cfg and key not in ("init", "ema", "crop_mm", "loss"):
+            raise SystemExit("unknown setting %s (known: %s, init, ema, crop_mm, loss)" % (key, ", ".join(CFG)))
         cfg[key] = json.loads(val)
+    if "loss" in cfg and cfg["loss"] not in LOSSES:
+        raise SystemExit("unknown loss %r (known: %s; leave it unset for today's loss)" % (cfg["loss"], ", ".join(LOSSES)))
     if "ema" in cfg and not (isinstance(cfg["ema"], (int, float)) and not isinstance(cfg["ema"], bool) and 0 < cfg["ema"] < 1):
         raise SystemExit("ema must be a decay strictly between 0 and 1, got %r" % (cfg["ema"],))
     if "crop_mm" in cfg:
@@ -768,7 +843,7 @@ def cmd_train(a):
             if os.path.exists(oof):
                 print("fold %d: already done" % k)
                 continue
-            net, z, ho, bq, be = train_fold(rows, X, k, cfg, dev)
+            net, z, ho, bq, be = train_fold(rows, X, k, cfg, dev, led=led)
             torch.save(net.state_dict(), os.path.join(vdir, "fold%d.pt" % k))
             d = rows.iloc[ho][["row", "patient", "slice", "level", "side", "grade"]].copy()
             d["fold"] = k
@@ -976,6 +1051,7 @@ def selftest():
     _selftest_paired(check)
     _selftest_ten_net(check)
     _selftest_versions(check)
+    _selftest_corn(check)
     print("selftest: %s" % ("FAILED: " + ", ".join(bad) if bad else "all passed"))
     return 1 if bad else 0
 
@@ -1024,6 +1100,10 @@ def _selftest_split(check, rng):
     g = assign_split(worst, given)
     check("split: a given test list is used, absent patients ignored",
           sorted(p for p, v in g.items() if v == -1) == given[:3] and all(v in range(5) for p, v in g.items() if p not in given))
+    t = pd.DataFrame({"patient": ["0321", "0321", "0329", "0001"], "fold": [0, 0, 2, 0]})
+    check("split: a fold never trains on its held-out patient's twin scan",
+          twin_held(t, 0).tolist() == [False, False, True, False] and twin_held(t, 2).tolist() == [True, True, False, False]
+          and not twin_held(t, 1).any())
     d = pd.DataFrame({"patient": ["a", "a", "b"], "fold": [0, 1, 0]})
     try:
         check_split(d)
@@ -1205,6 +1285,59 @@ def _selftest_versions(check):
         check("test --versions refused: other versions", not may_open_test_many([2, 13], t)[0])
         json.dump({}, open(os.path.join(t, MARKER), "w"))
         check("test --versions refused: a marker exists", not may_open_test_many([2, 12], t)[0])
+
+
+def _selftest_corn(check):
+    # idea 149: the CORN loss, its cumulative probabilities, and today's loss and read unchanged without it
+    import math
+    import torch
+    import torch.nn.functional as F
+    check("cfg: loss absent by default, corn by --set", "loss" not in build_cfg(None, []) and build_cfg(None, []) == CFG
+          and build_cfg(None, ['loss="corn"'])["loss"] == "corn")
+    try:
+        build_cfg(None, ['loss="ce"'])
+        refused = False
+    except SystemExit:
+        refused = True
+    check("cfg: loss=\"ce\" is refused", refused)
+    zl = [[0.5, -1.0, 2.0], [1.5, 0.3, -0.7], [-0.2, 0.8, 0.1], [2.0, 1.0, -1.5]]
+    z, y = torch.tensor(zl, dtype=torch.float64), torch.tensor([0, 1, 2, 3])
+
+    def pos(v):                    # binary cross-entropy of logit v, target 1
+        return math.log1p(math.exp(-v))
+
+    def neg(v):                    # target 0
+        return math.log1p(math.exp(v))
+
+    # grade 0: k=0 only (target 0); grade 1: k=0 (1), k=1 (0); grade 2: k=0, 1 (1), k=2 (0); grade 3: k=0, 1, 2 (1)
+    hand = (neg(0.5) + pos(1.5) + neg(0.3) + pos(-0.2) + pos(0.8) + neg(0.1) + pos(2.0) + pos(1.0) + pos(-1.5)) / 9
+    check("corn: loss on 4 cases equals the hand sum over 9 pairs", abs(float(ordinal_loss(z, y, "corn")) - hand) < 1e-12)
+    cum = torch.stack([(y > j).double() for j in range(3)], 1)
+    check("loss off: exactly today's binary cross-entropy", torch.equal(ordinal_loss(z, y), F.binary_cross_entropy_with_logits(z, cum))
+          and torch.equal(ordinal_loss(z.float(), y), F.binary_cross_entropy_with_logits(z.float(), cum.float())))
+    rz = np.random.RandomState(7).normal(0, 4, (500, 3))
+    rz[0], rz[1] = [40.0, 40.0, 40.0], [-40.0, 40.0, -40.0]
+    pc = 1.0 / (1.0 + np.exp(-cum_logits(rz, "corn")))
+    sg = 1.0 / (1.0 + np.exp(-rz))
+    check("corn: cumulative probabilities non-increasing in k", bool((np.diff(pc, axis=1) <= 1e-12).all())
+          and np.isfinite(cum_logits(rz, "corn")).all())
+    check("corn: P(grade > k) is the product of sigmoids up to k", np.abs(pc - np.cumprod(sg, 1)).max() < 1e-9)
+    check("corn: decode counts the products above 0.5", list(decode(cum_logits(np.array(zl), "corn"))) ==
+          list((np.cumprod(1.0 / (1.0 + np.exp(-np.array(zl))), 1) > 0.5).sum(1)))
+    check("loss off: cum_logits returns the logits as given", cum_logits(rz) is rz)
+    torch.manual_seed(0)
+    X = torch.randint(0, 256, (4, 3, CROP_PX, CROP_PX), dtype=torch.uint8)
+    lv, sd = torch.tensor([0, 1, 2, 4]), torch.tensor([0, 1, 0, 1])
+    dev = torch.device("cpu")
+    plain, corn = make_net(CFG), make_net(dict(CFG, loss="corn"))
+    corn.load_state_dict(plain.state_dict())
+    plain.eval()
+    with torch.no_grad():
+        raw = plain(prep(X, dev), lv, sd).float().numpy()
+    check("loss off: predict gives the head's logits as today", np.array_equal(predict(plain, X, lv, sd, dev), raw)
+          and plain.loss is None and "loss" not in json.dumps(sorted(plain.state_dict())))
+    check("corn: predict gives cumulative logits, read from the cfg", corn.loss == "corn"
+          and np.array_equal(predict(corn, X, lv, sd, dev), cum_logits(raw, "corn")))
 
 
 def main():

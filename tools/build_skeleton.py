@@ -75,24 +75,25 @@ def read_obj(path):
     return np.array(v, float), np.array(f, int)
 
 
-def main(bp3d, site, budget=160000):
-    budget = int(budget)
-    rows = list(csv.reader(open(os.path.join(bp3d, "isa_element_parts.txt"), encoding="utf-8"), delimiter="\t"))[1:]
-    elems, names = collections.defaultdict(set), {}
-    for c, n, e in rows:
-        elems[c].add(e)
-        names[c] = n
+def _wanted_elements(elems, names):
     wanted = set(elems["FMA5018"])  # bone organ
     for c, n in names.items():
         if "costal cartilage" in n:
             wanted |= elems[c]
+    return wanted
+
+
+def _most_specific(elems, wanted):
     # most specific concept naming each element
     best = {}
     for c, es in elems.items():
         for e in es & wanted:
             if e not in best or len(es) < len(elems[best[e]]):
                 best[e] = c
-    files = {os.path.basename(p)[:-4]: p for p in glob.glob(os.path.join(bp3d, "**", "*.obj"), recursive=True)}
+    return best
+
+
+def _load_parts(files, wanted, names, best):
     parts = collections.defaultdict(list)
     missing = 0
     for e in sorted(wanted):
@@ -104,6 +105,34 @@ def main(bp3d, site, budget=160000):
             continue
         app = np.stack([v[:, 0], v[:, 2], -v[:, 1]], 1)  # BP3D (x left, y back, z up) -> app (x left, y up, z front)
         parts[group_of(names[best[e]])].append(trimesh.Trimesh(app, f, process=False))
+    return parts, missing
+
+
+def _group_mesh(g, ms, kind, n_vert, budget):
+    mesh = trimesh.util.concatenate(ms)
+    mesh.merge_vertices()
+    share = BUDGET_SHARE[kind] / (n_vert if kind == "vertebra" else 1)
+    target = max(400, int(budget * share))
+    if len(mesh.faces) > target:
+        try:
+            mesh = mesh.simplify_quadric_decimation(face_count=target)
+        except Exception as ex:
+            print("simplify failed", g, ex)
+    mesh.fix_normals()
+    return mesh
+
+
+def main(bp3d, site, budget=160000):
+    budget = int(budget)
+    rows = list(csv.reader(open(os.path.join(bp3d, "isa_element_parts.txt"), encoding="utf-8"), delimiter="\t"))[1:]
+    elems, names = collections.defaultdict(set), {}
+    for c, n, e in rows:
+        elems[c].add(e)
+        names[c] = n
+    wanted = _wanted_elements(elems, names)
+    best = _most_specific(elems, wanted)
+    files = {os.path.basename(p)[:-4]: p for p in glob.glob(os.path.join(bp3d, "**", "*.obj"), recursive=True)}
+    parts, missing = _load_parts(files, wanted, names, best)
     scene = trimesh.Scene()
     info = {"levels": {}, "groups": {}, "missing_files": missing,
             "attribution": "BodyParts3D, (c) The Database Center for Life Science, licensed under CC Attribution 4.0 International (https://creativecommons.org/licenses/by/4.0/); modified (parts merged and simplified) by LunarWerx"}
@@ -113,17 +142,8 @@ def main(bp3d, site, budget=160000):
     info["floor_y"] = round(float(lo), 1)
     n_vert = sum(1 for g in parts if re.match(r"^[CTL]\d+$", g))
     for g, ms in sorted(parts.items()):
-        mesh = trimesh.util.concatenate(ms)
-        mesh.merge_vertices()
         kind = "vertebra" if re.match(r"^[CTL]\d+$", g) else g if g in BUDGET_SHARE else "other"
-        share = BUDGET_SHARE[kind] / (n_vert if kind == "vertebra" else 1)
-        target = max(400, int(budget * share))
-        if len(mesh.faces) > target:
-            try:
-                mesh = mesh.simplify_quadric_decimation(face_count=target)
-            except Exception as ex:
-                print("simplify failed", g, ex)
-        mesh.fix_normals()
+        mesh = _group_mesh(g, ms, kind, n_vert, budget)
         scene.add_geometry(mesh, node_name=g, geom_name=g)
         info["groups"][g] = int(len(mesh.faces))
         if kind == "vertebra" or g in ("sacrum", "coccyx"):

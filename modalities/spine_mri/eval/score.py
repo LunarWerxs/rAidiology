@@ -20,7 +20,6 @@ from spider import GRADE_COLS, ITEMS, SEED, path  # noqa: E402
 PRED = os.path.join(paths.WORK, "eval", "predictions.csv")
 B = 2000
 PF_METRICS = ["exact", "within_one", "qwk"]
-BIN_METRICS = ["sensitivity", "specificity", "auroc"]
 METHOD_ORDER = ["rules", "panel", "grader", "medgemma", "combo"]
 LOC_ORDER = ["tss", "spider_masks"]
 

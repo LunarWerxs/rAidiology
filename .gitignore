@@ -19,3 +19,33 @@ records/provenance/secret.key
 
 # research-model weights go here (reading/local/README.md); never committed
 models/
+
+# ...except the tracked, intended files in models/ dirs: model cards (.md/.json), shipped
+# manifests (.jsonl) and the site's skeleton meshes (.glb). Weights stay ignored below.
+!modalities/*/models/
+!records/models/
+!site/data/models/
+modalities/*/models/*.pt
+modalities/*/models/*.pth
+modalities/*/models/*.onnx
+modalities/*/models/*.bin
+modalities/*/models/*.safetensors
+modalities/*/models/*.ckpt
+modalities/*/models/*.h5
+modalities/*/models/*.npz
+modalities/*/models/*.xml
+records/models/*.pt
+records/models/*.pth
+records/models/*.onnx
+records/models/*.bin
+records/models/*.safetensors
+records/models/*.ckpt
+
+# Page-capture screenshots and dredd scratch runs; local only.
+/card-*.png
+/all/
+/tmp/dredd/
+# the Architect's clone-token cache (Connections code-duplication-engine.mjs writes it under the scanned root): a
+# scan that leaves it untracked ends dirty, and `ph rsi measure --at` reads UNREADABLE (2026-10-14)
+/tmp/arkitect/
+/ledger/.open/

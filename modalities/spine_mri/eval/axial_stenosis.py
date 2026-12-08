@@ -28,6 +28,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 os.environ.setdefault("KMP_BLOCKTIME", "1")
@@ -517,7 +518,7 @@ def tensors(rows, X, dev, ix):
     return X[torch.as_tensor(ix)], st, lv, y
 
 
-def train_fold(rows, X, k, cfg, dev, say=print):
+def train_fold(rows, X, k, cfg, dev, say=print, led=None):
     import copy
     import torch
     import torch.nn.functional as F
@@ -541,7 +542,9 @@ def train_fold(rows, X, k, cfg, dev, say=print):
     steps = cfg["epochs"] * int(np.ceil(len(tr) / cfg["batch"]))
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, cfg["lr"], total_steps=steps, pct_start=0.15)
     best, best_mae, best_ep = None, float("inf"), -1
+    gstep = 0                                       # the global step, for the ledger's train.loss@step
     for ep in range(cfg["epochs"]):
+        t_ep = time.time()
         net.train()
         perm = torch.as_tensor(rng.permutation(len(tr)), device=dev)
         tot = 0.0
@@ -557,13 +560,30 @@ def train_fold(rows, X, k, cfg, dev, say=print):
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
+            if led is not None:
+                led.items(len(b), "crops")
             sched.step()
-            tot += float(loss) * len(b)
+            lv = float(loss)
+            tot += lv * len(b)
+            gstep += 1
+            if led is not None and gstep % 50 == 0:     # the loss read above, one point per 50 steps
+                try:
+                    led.point(f"fold{k}.train.loss@step", gstep, lv)
+                except Exception:  # noqa: BLE001  a record never fails the fold
+                    pass
         mae = float(np.abs(predict(net, Xs.cpu(), sts, ls, dev, mirror=mirror) - ys_np).mean())
         if mae < best_mae:
             best, best_mae, best_ep = copy.deepcopy(net.state_dict()), mae, ep
         say("  fold %d epoch %2d loss %.4f stop-set MAE %.3f mm%s" % (k, ep, tot / max(len(tr), 1), mae,
                                                                      "  *" if ep == best_ep else ""))
+        if led is not None:                             # values this loop already holds; no new sync
+            try:
+                led.point(f"fold{k}.train.loss", ep, tot / max(len(tr), 1))
+                led.point(f"fold{k}.val.mae", ep, mae)
+                led.point(f"fold{k}.lr", ep, sched.get_last_lr()[0])
+                led.point(f"fold{k}.epoch_s", ep, time.time() - t_ep)
+            except Exception:  # noqa: BLE001  a record never fails the fold
+                pass
     net.load_state_dict(best)
     Xh, sth, lh, _ = tensors(rows, X, dev, ho)
     return net, predict(net, Xh, sth, lh, dev, mirror=mirror), ho, best_mae, best_ep
@@ -633,7 +653,7 @@ def cmd_train(a):
             if os.path.exists(oof):
                 print("fold %d: already done" % k)
                 continue
-            net, p, ho, bm, be = train_fold(rows, X, k, cfg, dev)
+            net, p, ho, bm, be = train_fold(rows, X, k, cfg, dev, led=led)
             torch.save(net.state_dict(), os.path.join(vdir, "fold%d.pt" % k))
             d = pred_frame(rows, ho, p, k)
             d.to_csv(oof, index=False)

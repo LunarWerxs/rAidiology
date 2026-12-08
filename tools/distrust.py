@@ -1,4 +1,4 @@
-"""The next thing to re-check, from the register in docs/DISTRUST.md (the owner's standing rule to
+"""The next thing to re-check, from the register in docs/DISTRUST.md in the CrAInium (the owner's standing rule to
 distrust our own past work).
 
 Reads the markdown table under '## The register' (columns: # | What is trusted | What rests on it |
@@ -22,7 +22,8 @@ import sys
 from datetime import datetime
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REGISTER = os.path.join(REPO, "tools", "DISTRUST.md")
+sys.path.insert(0, REPO)
+from core.crainium import doc_path  # noqa: E402
 HEADING = "## The register"
 CELLS = 8
 DUE_DAYS = 14
@@ -152,11 +153,12 @@ def main():
     if a.selftest:
         selftest()
         return 0
+    register = "docs/DISTRUST.md"
     try:
-        with open(REGISTER, encoding="utf-8") as f:
+        with open(doc_path(register), encoding="utf-8") as f:
             rows = parse(f.read())
     except (OSError, RegisterError) as e:
-        print("distrust: %s: %s" % (REGISTER, e), file=sys.stderr)
+        print("distrust: %s (in the CrAInium): %s" % (register, e), file=sys.stderr)
         return 1
     now = datetime.now()
     ordered = order(rows)

@@ -210,9 +210,9 @@ main.support .hours h3 { margin-bottom: var(--sp-2); }
   .give > .seg { grid-column: 2; grid-row: 1; grid-template-columns: repeat(2, minmax(112px, auto)); margin-bottom: 14px; }
 }
 .give button, .give input { font: inherit; text-align: center; }
-.give .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin-bottom: 12px; background: #d9e0e8; border-radius: 12px; }
+.give .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin-bottom: 12px; background: var(--seg-track); border-radius: 12px; }
 .give .seg-b { min-height: 46px; border: 1px solid var(--line-strong); border-radius: 9px; background: transparent; color: var(--text); font-weight: 600; cursor: pointer; }
-.give .seg-b:hover { color: var(--ink); background: rgba(255, 255, 255, 0.55); }
+.give .seg-b:hover { color: var(--ink); background: var(--white-a55); }
 .give .seg-b { position: relative; }
 .give .seg-b .tick { display: none; }
 .give .seg-b[aria-pressed="true"] { background: var(--primary-soft); border: 2px solid var(--primary); color: var(--primary-dark); font-weight: 800; }
@@ -298,7 +298,7 @@ main.support .hours h3 { margin-bottom: var(--sp-2); }
 
 /* While the Other box has focus on a phone, the keyboard hides the card below the box. A bar right above the
    keyboard keeps what the amount buys and the Pay button in sight (js/support.js). */
-.pay-bar { position: fixed; inset-inline: 0; bottom: var(--kb, 0px); z-index: 60; display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: var(--card); border-top: 1px solid var(--line); box-shadow: 0 -6px 20px rgba(15, 27, 42, 0.08); }
+.pay-bar { position: fixed; inset-inline: 0; bottom: var(--kb, 0px); z-index: 60; display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: var(--card); border-top: 1px solid var(--line); box-shadow: var(--shadow-pay-bar); }
 .pay-bar[hidden] { display: none; }
 .bar-hours { flex: 1 1 auto; min-width: 0; margin: 0; color: var(--ink); font-size: 0.9375rem; line-height: 1.35; }
 .bar-hours strong { font-weight: 750; }

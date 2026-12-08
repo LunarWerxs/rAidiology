@@ -168,6 +168,8 @@ GAPS2 = ("Added 2026-10-11 for the modelling chat's gaps 10 and 11 (CT with its 
          "owner's word that day (\"fill the gaps that it's missing things on\"), once its own record's licence and open "
          "download were re-read at the source")
 NHANES2 = "https://wwwn.cdc.gov/nchs/data/nhanes2/NH2_Xray.htm"
+MEASURE = ("Added 2026-11-05 for the radiograph measurement line (docs/research/mensuration-proposal-2026-11-05.md "
+           "in the CrAInium), on the owner's yes that day, once its own record's licence was read at the source")
 NHANES2_RELEASE = ("These digitized x-ray images had been publicly released previously on the NIH National Library of "
                    "Medicine (NLM) website")   # the release page's own words: NCHS, a US federal agency, publishes them
 GPL3 = "other:gpl-3.0"   # GitHub's SPDX id as licence_id writes it: copyleft, commercial use allowed (owner, 2026-10-04:
@@ -478,6 +480,10 @@ SETS = [
     S("nl-breast-screen", "Mammography", 5, "frdr", 90.8, "https://doi.org/10.20383/103.01526", BY4,
       doi="10.20383/103.01526", approved=GAPS,
       base="https://g-772fa5.cd4fe.0ec8.data.globus.org/1/published/publication_1521/submitted_data/"),
+    # Infant hip X-rays for the acetabular index (measurement line, phase 2). Its "Labeled Data" folder holds
+    # augmented copies: only the raw pictures count, matched to their labels by pixel fingerprint. 1.53 GB in three
+    # files (the listing, 2026-11-05).
+    S("av-ddh", "Hip X-ray", 3, M, 1.6, MD + "4gvcb6gmh2/2", BY4, ids=[("4gvcb6gmh2", 2)], approved=MEASURE),
 ]
 BY_NAME = {s["name"]: s for s in SETS}
 
@@ -957,14 +963,35 @@ MOVE_WHOLE = 64 << 20          # a bigger file is copied by the writer itself, n
 # Each file is allowed MOVE_FILE_S on top of the bytes: a 1 KB file takes its create and its times however fast the
 # disk, so speed alone called a healthy disk choking on tiny files (LNDb's headers, 2026-10-12). Healthy G: wrote
 # splenoct-kauh's 145,000 small files at 0.001 s each; choking, 0.1 to 0.44 s each.
-MOVE_SLOW_MBS = 8              # writes slower than this over a stretch: the disk is choking
+# A rest pays for big files, not small ones. After a rest G: took LNDb's and petwb's files of 80 to 130 MB at about
+# 90 MB/s for 6 to 10 minutes (about 50 and 30 GB), but nhanes2-lumbar's 6 MB files only about 5 GB a rest, 1.7 MB/s
+# overall. Written on through the choke instead (bar 3), its last 19.7 GB took 30 minutes at 6 to 9 MB/s with no disk
+# or USB error logged, against about 1.8 hours of rests (2026-10-12). So a stretch of files averaging MOVE_SMALL_FILE
+# or less rests only when it crawls (NL-Breast-Screen's 2.9 MB files fell to 0.2 MB/s), and for no longer than the
+# 30 minutes measured; files between 16 and 80 MB were not measured and keep D22's bar.
+
+
+def _env_mbs(name, default):
+    """A positive MB/s from the environment, else `default`: 0 or junk would divide by zero in the middle of a copy."""
+    try:
+        v = float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+    return v if v > 0 else default
+
+
+MOVE_SLOW_MBS = _env_mbs("RAIDIOLOGY_MOVE_SLOW_MBS", 8)   # slower over a stretch: the disk is choking, it rests (D22)
+MOVE_SLOW_MBS_SMALL = _env_mbs("RAIDIOLOGY_MOVE_SLOW_MBS_SMALL", 3)   # a stretch of small files: only a crawl rests
+MOVE_SMALL_FILE = 16 << 20     # a stretch whose files average this or less is one of small files
+MOVE_THROUGH_S = 30 * 60       # written on through a choke this long, the disk rests anyway
 MOVE_FILE_S = 0.02             # each file's own time, allowed on top
 MOVE_SLOW_S = 30               # the stretch, in seconds of writing
 DISK_REST_S = 50 * 60          # D22's rest
 
 
 class DiskChoking(fetch.FetchError):
-    """The disk a move writes to has slowed past MOVE_SLOW_MBS: the move stops for DISK_REST_S, then goes on, or the
+    """The disk a move writes to has slowed past its bar (MOVE_SLOW_MBS, or MOVE_SLOW_MBS_SMALL for small files), or
+    has been written on through a choke for MOVE_THROUGH_S: the move stops for DISK_REST_S, then goes on, or the
     set stays where it is (could_stay). move_tier sets src, dst, files and dirs: the copy it was making."""
     src = dst = None
     files = {}
@@ -995,15 +1022,22 @@ def _copy_tree(src, dst, files, dirs):
     window = collections.deque()
     held = 0
     stretch = [0.0, 0, 0]                          # seconds spent writing, bytes and files written, since it began
+    through = [0.0]                                # seconds written on through a choke, in a row
 
     def timed(n, t0):
         stretch[0] += time.time() - t0
         stretch[1] += n
         stretch[2] += 1
         if stretch[0] >= MOVE_SLOW_S:
-            if stretch[0] > stretch[2] * MOVE_FILE_S + stretch[1] / (MOVE_SLOW_MBS * 1e6):
-                raise DiskChoking("%s writes at %.1f MB/s, %.2f s a file" % (
-                    _drive(dst).rstrip("\\/"), stretch[1] / 1e6 / stretch[0], stretch[0] / stretch[2]))
+            def slow(mbs):
+                return stretch[0] > stretch[2] * MOVE_FILE_S + stretch[1] / (mbs * 1e6)
+            said = "%s writes at %.1f MB/s, %.2f s a file" % (
+                _drive(dst).rstrip("\\/"), stretch[1] / 1e6 / stretch[0], stretch[0] / stretch[2])
+            if slow(MOVE_SLOW_MBS_SMALL if stretch[1] <= stretch[2] * MOVE_SMALL_FILE else MOVE_SLOW_MBS):
+                raise DiskChoking(said)
+            through[0] = through[0] + stretch[0] if slow(MOVE_SLOW_MBS) else 0.0
+            if through[0] >= MOVE_THROUGH_S:
+                raise DiskChoking("%s, written on through a choke for %d min" % (said, through[0] // 60))
             stretch[:] = [0.0, 0, 0]
 
     with concurrent.futures.ThreadPoolExecutor(MOVE_READERS) as ex:
@@ -1028,6 +1062,7 @@ def _copy_tree(src, dst, files, dirs):
             shutil.copystat(os.path.join(src, rel), d)
             timed(len(data), t0)
             fill()
+    stretch[:] = [0.0, 0, 0]                       # the big files judged by their own size
     for rel in todo:
         if files[rel] > MOVE_WHOLE:
             t0 = time.time()

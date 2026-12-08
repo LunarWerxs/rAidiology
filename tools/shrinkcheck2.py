@@ -18,7 +18,7 @@ from core import store
 
 SP = sys.argv[1]
 PER = int(sys.argv[2]) if len(sys.argv) > 2 else 25
-PUB = 'D:/NEWProjects/active/rAidiology/Datasets/public'
+PUB = os.environ.get('RAIDIOLOGY_PUBLIC', 'D:/NEWProjects/active/rAidiology/Datasets/public')
 SETS = ['cmmd', 'cbis-ddsm', 'lumbar-axial-stenosis-firat', 'pancreas-ct', 'mediastinal-lymph-node-seg',
         'prostate-3t', 'cptac-ccrcc-tumor-annotations', 'adrenal-acc-ki67-seg', 'pediatric-ct-seg']
 LS = {'1.2.840.10008.1.2.4.80', '1.2.840.10008.1.2.4.81'}

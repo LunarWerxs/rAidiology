@@ -1,0 +1,440 @@
+{
+ "time_utc": "2026-11-08T22:26:41Z",
+ "hashes": {
+  "lab2.py": "135faf6ea2666f131b0912a58dcf9fabe41964e8fe2088da7768a7826f2cfb58",
+  "lung_world2.py": "eb711058720a1853e1fc095bcde52b22cdc81e1655743528d00eb481f5b587d8",
+  "probe.py": "68c499b89fb58d4243de3d07046f71b3da5b4a03d0ae81e4623260f79fcdf999"
+ },
+ "attempt": 1,
+ "change_from_v1": "s is the real soft one-mark-per-spot rule (list_soft.py: p*(1-exp(-d^2/s^2)), d = distance to the nearest higher-scored place) applied after the w blend, not a heat blur; dense candidate list (fine DoG 1-3, 3x3 maxima, 48 a scan); heat read at the place (1 px blur). World knobs of v1 unchanged.",
+ "tuning_seeds_used_for_world": [
+  900,
+  901,
+  902,
+  903
+ ],
+ "tuning_result": "baseline CPM 0.676; fixed (w,s) grid: s 3 best at every w, (0.5, 3) 0.711 vs best 0.723 (w 0.75, s 3)",
+ "mappings": {
+  "base": {
+   "heat": null,
+   "s": 3.0
+  },
+  "chain": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "heat32k": {
+   "heat": {
+    "steps": 400,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "heat128k": {
+   "heat": {
+    "steps": 1600,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "tta8": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 8,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "halves": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "halves",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "choose": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": true,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "ridge": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "ridge",
+   "nh": 1,
+   "heat1": {
+    "steps": 400,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   }
+  },
+  "reader0_line": {
+   "kind": "reader",
+   "which": "reader"
+  },
+  "det_reader0": {
+   "kind": "reader",
+   "which": "det",
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "reader0",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   }
+  },
+  "none": {
+   "kind": "none"
+  },
+  "hard": {
+   "kind": "hard"
+  },
+  "softR": {
+   "kind": "soft"
+  },
+  "none_short": {
+   "kind": "none",
+   "short": true
+  },
+  "hard_short": {
+   "kind": "hard",
+   "short": true
+  },
+  "softR_short": {
+   "kind": "soft",
+   "short": true
+  }
+ },
+ "cpm_ideas": [
+  {
+   "id": "172",
+   "control": "base",
+   "candidate": "chain"
+  },
+  {
+   "id": "136",
+   "control": "base",
+   "candidate": "heat32k"
+  },
+  {
+   "id": "193",
+   "control": "chain",
+   "candidate": "heat128k"
+  },
+  {
+   "id": "192",
+   "control": "chain",
+   "candidate": "tta8"
+  },
+  {
+   "id": "189",
+   "control": "chain",
+   "candidate": "halves"
+  },
+  {
+   "id": "185",
+   "control": "chain",
+   "candidate": "choose"
+  },
+  {
+   "id": "190",
+   "control": "chain",
+   "candidate": "ridge"
+  }
+ ],
+ "real_cpm": {
+  "172": {
+   "delta": 0.0192,
+   "lo": 0.0125,
+   "hi": 0.0255,
+   "cls": "WIN"
+  },
+  "136": {
+   "delta": 0.0128,
+   "lo": 0.0072,
+   "hi": 0.0204,
+   "cls": "WIN"
+  },
+  "193": {
+   "delta": 0.0035,
+   "lo": -0.0017,
+   "hi": 0.0088,
+   "cls": "ZERO"
+  },
+  "192": {
+   "delta": 0.0011,
+   "lo": null,
+   "hi": null,
+   "cls": "ZERO"
+  },
+  "189": {
+   "delta": -0.0002,
+   "lo": -0.0025,
+   "hi": 0.0029,
+   "cls": "ZERO"
+  },
+  "185": {
+   "delta": -0.003,
+   "lo": -0.0061,
+   "hi": 0.0007,
+   "cls": "ZERO"
+  },
+  "190": {
+   "delta": -0.0287,
+   "lo": -0.0368,
+   "hi": -0.0208,
+   "cls": "LOSS"
+  }
+ },
+ "idea_196": {
+  "id": "196",
+  "control": "reader0_line",
+  "candidate": "det_reader0"
+ },
+ "real_196": {
+  "delta": -18.32,
+  "lo": -26.42,
+  "hi": -9.03,
+  "cls": "LOSS"
+ },
+ "held_out": {
+  "ideas": [
+   {
+    "id": "76",
+    "control": "none",
+    "candidate": "hard"
+   },
+   {
+    "id": "83",
+    "control": "hard",
+    "candidate": "softR"
+   },
+   {
+    "id": "75",
+    "control": "none_short",
+    "candidate": "hard_short"
+   },
+   {
+    "id": "82",
+    "control": "none_short",
+    "candidate": "softR_short"
+   }
+  ],
+  "real": {
+   "76": {
+    "delta": 0.0108,
+    "lo": 0.0025,
+    "hi": 0.0193,
+    "cls": "WIN"
+   },
+   "83": {
+    "delta": 0.0047,
+    "lo": 0.0019,
+    "hi": 0.0085,
+    "cls": "WIN"
+   },
+   "75": {
+    "delta": 0.0025,
+    "lo": -0.0024,
+    "hi": 0.0084,
+    "cls": "ZERO"
+   },
+   "82": {
+    "delta": 0.0061,
+    "lo": 0.0031,
+    "hi": 0.011,
+    "cls": "WIN"
+   }
+  },
+  "note": "76/83: LUNA16's own list (CPM), hard rule vs none, soft vs hard; 75/82: 'our system's list' = the best SHORT_K places a scan by stage 2 (short list), hard vs none, soft vs none. R and s chosen per fold on the other folds, real grid. Not expressible: 101 (a second seed of stage 2: the fake stage 2 is a deterministic ridge), 107/141 (pretraining, trunk transfer), 134/137/140 (a detector as stage 1, not a re-score of a list), 58/64/72 (re-scorer features), 195/197 (not CPM). 75/82 are a weaker mapping than 76/83: 2 firm + 2 weaker = 4, so the held-out test is thin."
+ },
+ "seed_sets": {
+  "set1": [
+   100,
+   101,
+   102,
+   103,
+   104,
+   105,
+   106,
+   107,
+   108,
+   109,
+   110,
+   111
+  ],
+  "set2": [
+   300,
+   301,
+   302,
+   303,
+   304,
+   305,
+   306,
+   307,
+   308,
+   309,
+   310,
+   311
+  ],
+  "set3": [
+   400,
+   401,
+   402,
+   403,
+   404,
+   405,
+   406,
+   407,
+   408,
+   409,
+   410,
+   411
+  ]
+ },
+ "bar": {
+  "class_share": 0.75,
+  "rank": 0.6,
+  "held_rank": 0.5,
+  "speed_x": 1000,
+  "speed_floor_x": 100,
+  "p_note": "exact permutation p over all n! orderings",
+  "text": "CPM ideas only (196 apart). On EACH of the three seed sets: class matches >= 75% AND Spearman rank >= 0.6. Held-out pooled over the three sets (36 seeds): class matches > always-ZERO's count AND rank >= 0.5. Speed >= 1,000x vs 3.5 h cold, 12 seeds on 12 cores (floor 100x). Exact permutation p reported per rank."
+ },
+ "classes": "WIN: low end of 95% bootstrap range over seeds above 0; LOSS: high end below 0; else ZERO",
+ "sweep": "only if the bar passes: >= 2,000 variants x 4 seeds, top 40 on 12 fresh seeds, survivors on 12 more",
+ "revisions_allowed": "at most 2 more, each with its own PREREG and 2 new unseen seed sets"
+}

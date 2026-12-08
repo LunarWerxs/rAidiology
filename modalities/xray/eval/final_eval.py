@@ -25,6 +25,9 @@ chooses anything; a look that comes out lower is reported, not re-run. The candi
 read together: an image's score is the mean over versions of that version's five-net mean (so ten nets
 weigh equally); on development, the mean of the versions' oof_dev.csv scores. Each version's development
 rows must equal the first look's (the split file's hash may differ: it gained other collections; the rows decide).
+No version may have trained on a development picture that is a copy of a test picture by its pixels
+(copies.py; FracAtlas holds 33 such test pictures under other names): its meta.json must record
+test_copies_left_out, the digest of the copies its trainer left out of training (added 2026-10-13).
 
        python final_eval.py --second-look --versions 140,141 [--batch 64] [--card-gb 1.5]
        python final_eval.py --selftest      CPU, seconds, temp files, no data, no card
@@ -265,6 +268,24 @@ def checks(state, versions):
         if s != oof_sets[0]:
             sys.exit("version %d's development rows differ from version %d's (%d vs %d rows, %d not shared)."
                      % (v, versions[0], len(s), len(oof_sets[0]), len(s ^ oof_sets[0])))
+    pairs = test_copies()
+    if pairs:
+        import copies  # noqa: PLC0415
+        want = copies.digest(pairs)
+        for v in versions:
+            meta = json.load(open(os.path.join(det.model_dir(v), "meta.json"), encoding="utf-8"))
+            if meta.get("test_copies_left_out") != want:
+                sys.exit("version %d trained on development pictures that are copies of test pictures, by their pixels: "
+                         "%d test pictures, %d development pictures (copies.py). Its trainer must leave "
+                         "copies.training_side() out of every fold's training rows (they stay scored out of fold) "
+                         "and record test_copies_left_out = %s in meta.json." % (
+                             v, len({p[:2] for p in pairs}), len(copies.training_side(pairs)), want))
+
+
+def test_copies():
+    """copies.py's test-to-development copy pairs of the shipped collections (thumbnails only; no model reads a test pixel)."""
+    import copies  # noqa: PLC0415
+    return copies.find(datasets.NAMES, cross_fold=False)["test"]
 
 
 def candidate_dev(versions):
@@ -321,7 +342,8 @@ def run_compare(what, a, b):
 
 
 def begin(state, versions):
-    """Refusals, checks, the development gate, the thresholds, then the latch. No test pixel is read here."""
+    """Refusals, checks, the development gate, the thresholds, then the latch. No model reads a test pixel here
+    (the copy check in checks() compares test and development pictures as thumbnails only)."""
     resume = refuse_second(state, versions)
     if resume is not None:
         print("resuming look %d (%s): its gate and thresholds stay as recorded" % (resume["look"], label(versions)),
@@ -522,7 +544,8 @@ def selftest():
 
     g = globals()
     keep = {k: g[k] for k in ("STATE", "CARD", "_detector", "parse_compare", "run_compare", "read_test", "write_dev_preds",
-                              "score_look", "against_first")}
+                              "score_look", "against_first", "test_copies")}
+    g["test_copies"] = lambda: []
     keep_work, keep_paired, keep_order = preds.WORK, score.paired, score.stratum_order
     failures = []
 
@@ -702,6 +725,20 @@ ledger experiment/second look 2 gate: v140+v141 against v1: 3.9 s, 10 number(s)"
             models[143] = d
             exit_msg = exits(checks, first, [143])
             check("(g) oof rows differ", exit_msg is not None)
+
+            # (h) a test picture with a copy among development pictures: refused until the trainer records leaving it out
+            import copies  # noqa: PLC0415
+            found = [("fracatlas", "fracatlas1", "fracatlas", "fracatlas4", 4, 0.999, 0.999)]
+            g["test_copies"] = lambda: found
+            exit_msg = exits(checks, first, [142])
+            check("(h) copies in training refused", exit_msg is not None and "test_copies_left_out" in exit_msg)
+            with open(os.path.join(models[142], "meta.json"), "w") as fh:
+                json.dump({"split_sha256": "different_hash", "datasets": names,
+                           "test_copies_left_out": copies.digest(found)}, fh)
+            check("(h) copies left out passes", exits(checks, first, [142]) is None)
+            with open(os.path.join(models[142], "meta.json"), "w") as fh:
+                json.dump({"split_sha256": "different_hash", "datasets": names, "test_copies_left_out": "stale"}, fh)
+            check("(h) a stale digest refused", exits(checks, first, [142]) is not None)
     except Exception as e:  # noqa: BLE001
         failures.append("exception %r" % e)
     finally:

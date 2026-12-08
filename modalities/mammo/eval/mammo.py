@@ -79,9 +79,11 @@ CMMD = os.path.join(paths.BESIDE, "Datasets", "public", "cmmd")
 XLSX = os.path.join(CMMD, "files", "CMMD_clinicaldata_revision.xlsx")
 OUT = os.path.join(paths.WORK, "eval", "mammo")
 INDEX = os.path.join(OUT, "cmmd_index.csv")
-PIX = os.path.join(OUT, "cmmd_1024x640.u8")
-DONE = os.path.join(OUT, "cmmd_1024x640.done")
-H, W = 1024, 640
+# the picture's size, height x width: 1024x640 (the default; the names below keep their 1024x640 form) or a higher one for
+# idea 186 (RAIDIOLOGY_MAMMO_RES=1536x960 on a box). The names follow the size, so the two never share a file.
+H, W = (int(x) for x in os.environ.get("RAIDIOLOGY_MAMMO_RES", "1024x640").lower().split("x"))
+PIX = os.path.join(OUT, "cmmd_%dx%d.u8" % (H, W))
+DONE = os.path.join(OUT, "cmmd_%dx%d.done" % (H, W))
 FOLDS = 5
 SEED = 20261005
 VAL_SHARE = 0.10
@@ -102,12 +104,13 @@ IDEA42 = ("init",)                                       # likewise: out of o wh
 IDEA56 = ("pool",)                                       # likewise: out of o when off
 IDEA66 = ("lesions",)                                    # likewise: out of o when off
 IDEA81 = ("found", "init_version")                       # likewise: out of o when off
+IDEA199 = ("twoview",)                                   # likewise: out of o when off
 SEED_STEP = 7919
 EXTRAS = ("cbis", "cesm")
 AUX_WEIGHT = 0.5
 GH, GW = H // 16, W // 16     # the stride-16 grid: 64 x 40
 TOMPEI = os.path.join(paths.BESIDE, "Datasets", "public", "tompei-cmmd", "files", "TOMPEI-CMMD_v01_20250123")
-OUTL = os.path.join(OUT, "cmmd_outlines_64x40.u8")
+OUTL = os.path.join(OUT, "cmmd_outlines_%dx%d.u8" % (GH, GW))
 OUTH = os.path.join(OUT, "cmmd_outlines.has")
 LS = 512
 LES = os.path.join(OUT, "cmmd_lesions_512.u8")
@@ -416,6 +419,23 @@ def outline_one(job):
     on = int(((m > 0) & (out > 0)).sum())
     same = os.path.exists(PIX) and bool(np.array_equal(out, np.fromfile(PIX, np.uint8, count=H * W, offset=i * H * W).reshape(H, W)))
     return i, to_grid(m), int((m > 0).sum()), on, same
+
+
+def regrid_outlines():
+    """Idea 186: the outline grid at the picture's own size (stride 16), from the 64 x 40 grid of the 1024 x 640 pictures.
+    Each cell takes the nearest old cell (the same breast area, so no outline is drawn again); the has-file is copied."""
+    n = len(load_index())
+    old = os.path.join(OUT, "cmmd_outlines_64x40.u8")
+    if not (os.path.exists(old) and os.path.exists(OUTH)):
+        sys.exit("regrid-outlines: needs %s and %s" % (old, OUTH))
+    g0 = np.memmap(old, dtype=np.uint8, mode="r", shape=(n, 64, 40))
+    rows = np.minimum(((np.arange(GH) + 0.5) * 64 / GH).astype(int), 63)
+    cols = np.minimum(((np.arange(GW) + 0.5) * 40 / GW).astype(int), 39)
+    grid = np.memmap(OUTL, dtype=np.uint8, mode="w+", shape=(n, GH, GW))
+    grid[:] = np.asarray(g0)[:, rows][:, :, cols]
+    grid.flush()
+    print("regrid-outlines: %d pictures, %dx%d -> %s" % (n, GH, GW, OUTL))
+    return 0
 
 
 def outlines():
@@ -875,6 +895,18 @@ def cbis_module():
     return cbis
 
 
+def nlbs_module():
+    """nlbs.py (NL-Breast-Screen, idea 155) imports mammo at its top too, so it is imported here, inside functions only."""
+    sys.path.insert(0, HERE)
+    import nlbs
+    return nlbs
+
+
+def init_paths():
+    """{init name: checkpoint}: cbis.INITS and nlbs.INITS (idea 155's nlbs-v1), the names init= takes."""
+    return {**cbis_module().INITS, **nlbs_module().INITS}
+
+
 def extra_list(name):
     import pandas as pd
     if name == "cbis":
@@ -1098,7 +1130,20 @@ def read_scores(frame, versions):
     return np.mean([1.0 / (1.0 + np.exp(-np.asarray(frame["v%d" % v], float))) for v in versions], axis=0)
 
 
-def read(versions, against, only_in=None):
+def pair_diff(versions):
+    """Idea 187's paired read: the both-view pooled read minus the plain read, per picture, on the same patient resamples."""
+    import pandas as pd
+    index = load_index()
+    df = aligned_oof(versions, index)
+    base = read_scores(df, versions)
+    pooled = pd.Series(base).groupby([df.patient.values, df.side.values]).transform("mean").values
+    a, lo, hi = paired_bootstrap(df.patient, df.label, pooled, base)
+    print("both views minus plain, per picture (v%s): %+.4f (95%% CI %+.4f to %+.4f)" % (",".join(map(str, versions)), a, lo, hi))
+    print("Verdict (idea 187, paired low end above 0): %s" % ("KEPT" if lo > 0 else "NOT KEPT"))
+    return 0
+
+
+def read(versions, against, only_in=None, both_views=False):
     from core import ledger
     import pandas as pd
     index = load_index()
@@ -1110,6 +1155,8 @@ def read(versions, against, only_in=None):
         index = index[index.path.isin(keep)].reset_index(drop=True)
     df = aligned_oof(versions + against, index, subset=only_in is not None)
     df["read"] = read_scores(df, versions)
+    if both_views:      # idea 187: each picture takes its breast's mean read over both views (CC and MLO; folds are split by patient)
+        df["read"] = df.groupby(["patient", "side"])["read"].transform("mean")
     if against:
         df["against"] = read_scores(df, against)
     cols = {"read": ("read", "mean")}
@@ -1119,7 +1166,7 @@ def read(versions, against, only_in=None):
     au = {v: auroc(df.label, df["v%d" % v]) for v in versions + against}
     key = ",".join(map(str, versions))
     with ledger.run("experiment", "mammo read v%s against v%s (idea 65)" % (key, ",".join(map(str, against)))) as led:
-        sets = {"versions": versions, "against": against, "bootstrap": BOOT}
+        sets = {"versions": versions, "against": against, "bootstrap": BOOT, "both_views": both_views}
         if only_in is not None:
             sets["only_in"] = only_in
         led.settings_from(sets)
@@ -1147,7 +1194,8 @@ def read(versions, against, only_in=None):
             print(line)
             led.note_is(line)
         rec["verdict"] = line
-    name = "read-%s%s.json" % ("-".join(map(str, versions)), "" if only_in is None else "-in%d" % only_in)
+    name = "read-%s%s%s.json" % ("-".join(map(str, versions)), "" if only_in is None else "-in%d" % only_in,
+                                 "-both" if both_views else "")
     json.dump(rec, open(os.path.join(OUT, name), "w"), indent=1)
     return 0
 
@@ -1227,6 +1275,72 @@ class PlacePix:
     def __getitem__(self, r):
         r = np.asarray(r)
         return self.pix[(r[:, None] * self.places + np.arange(self.places)[None, :]).reshape(-1)]
+
+
+def pair_table(df):
+    """Idea 199: (a, b, anchor) over the picture rows. a[i], b[i] are the rows of picture i's breast's first CC and first MLO picture
+    (a breast with one view uses it for both, a breast with neither uses the picture itself twice). anchor[i] is True on one picture
+    per breast (the row a[i]), the row that stands for the breast in training and scoring."""
+    first = {"CC": {}, "MLO": {}}
+    keys = list(zip(df.patient.astype(str), df.side.astype(str)))
+    for i, (k, v) in enumerate(zip(keys, df.view.astype(str))):
+        if v in first:
+            first[v].setdefault(k, i)
+    a = np.zeros(len(df), np.int64)
+    b = np.zeros(len(df), np.int64)
+    for i, k in enumerate(keys):
+        cc, mlo = first["CC"].get(k), first["MLO"].get(k)
+        a[i] = cc if cc is not None else (mlo if mlo is not None else i)
+        b[i] = mlo if mlo is not None else a[i]
+    return a, b, a == np.arange(len(df))
+
+
+class PairPix:
+    """Idea 199: pix[r] is (2 * len(r), h, w), breast-major: for each row r the breast's CC picture then its MLO picture."""
+
+    def __init__(self, pix, df):
+        self.pix = pix
+        self.a, self.b, self.anchor = pair_table(df)
+
+    def pair_rows(self, r):
+        r = np.asarray(r)
+        return np.stack([self.a[r], self.b[r]], 1).reshape(-1)
+
+    def __getitem__(self, r):
+        return self.pix[self.pair_rows(r)]
+
+
+def _build_two_view_class():
+    import torch
+    import torch.nn as nn
+
+    class TwoViewNet(nn.Module):
+        """Idea 199: the shared v1 trunk on a breast's CC and MLO pictures; the two pooled feature vectors are concatenated (CC first)
+        before one linear head. Input (2B, 1, h, w) breast-major (see PairPix), output (B, 1). The head starts as the mean of the
+        single-picture head (both halves = its weights / 2), so the OMAMA start reads a breast as the mean of its two views."""
+
+        def __init__(self, base, stages):
+            super().__init__()
+            self.base, self.stages = base, stages
+            c = base.head.in_features
+            self.join = nn.Linear(2 * c, 1)
+            with torch.no_grad():
+                self.join.weight.copy_(torch.cat([base.head.weight, base.head.weight], 1) / 2)
+                self.join.bias.copy_(base.head.bias)
+
+        def _in(self, x):
+            return x.contiguous(memory_format=torch.channels_last) if self.base.channels_last else x
+
+        def _join(self, pooled):
+            return self.join(self.base.drop(pooled.reshape(-1, 2 * pooled.shape[1])))
+
+        def forward(self, x):
+            return self._join(self.base.trunk(self._in(x)).mean(dim=(2, 3)))
+
+        def forward_both(self, x):
+            f = self.base.trunk[:self.stages](self._in(x))
+            return self._join(self.base.trunk[self.stages:](f).mean(dim=(2, 3))), self.base.aux(f)
+    return TwoViewNet
 
 
 def mil_max(z, places):
@@ -1419,21 +1533,53 @@ def att_entropy(net, pix, rows, mean, sd, dev, batch=24):
     return float(np.mean(np.concatenate(entropies))), cells
 
 
+# CMMD pictures filed under two patient ids, pixel for pixel (16 px and the 64 px rank read both 1.0000, 2026-10-13):
+# D2-0284's L CC and L MLO are D1-0202's (folds 4 and 1), and D1-1292's R CC is D1-0808's (both fold 2, labelled 1
+# and 0). (patient, side, view) names one CMMD picture.
+SAME_PICTURE = [(("D1-0202", "L", "CC"), ("D2-0284", "L", "CC")), (("D1-0202", "L", "MLO"), ("D2-0284", "L", "MLO")),
+                (("D1-0808", "R", "CC"), ("D1-1292", "R", "CC"))]
+
+
+def never_trained(df, fold):
+    """Rows a fold neither trains nor early-stops on (they stay scored): a copy of a picture it holds out, and both
+    pictures of a SAME_PICTURE pair whose labels disagree. All False for a table without CMMD's picture key."""
+    out = np.zeros(len(df), bool)
+    if not {"patient", "side", "view", "fold", "label"} <= set(df.columns):
+        return out
+    key = list(zip(df.patient.astype(str), df.side.astype(str), df.view.astype(str)))
+    where = {k: i for i, k in enumerate(key)}
+    folds, labels = df.fold.to_numpy(), df.label.astype(str).to_numpy()
+    for a, b in SAME_PICTURE:
+        if a not in where or b not in where:
+            continue
+        i, j = where[a], where[b]
+        if labels[i] != labels[j]:
+            out[[i, j]] = True
+        if folds[i] == fold:
+            out[j] = True
+        if folds[j] == fold:
+            out[i] = True
+    return out
+
+
 def split_fold(df, fold, seed=SEED):
-    """(train rows, early-stop rows, held-out rows): the held-out fold; 10% of the other patients (seeded) for early stopping."""
+    """(train rows, early-stop rows, held-out rows): the held-out fold; 10% of the other patients (seeded) for early stopping.
+    never_trained rows are left out of the first two (the early-stop draw itself does not change)."""
     te = np.nonzero(df.fold.to_numpy() == fold)[0]
     rest = df[df.fold != fold]
     ps = np.array(sorted(rest.patient.unique()))
     rng = np.random.default_rng(seed + 1000 + fold)
     val_p = set(ps[rng.permutation(len(ps))[:max(1, int(round(len(ps) * VAL_SHARE)))]])
     is_val = df.patient.isin(val_p).to_numpy() & (df.fold.to_numpy() != fold)
-    tr = np.nonzero((df.fold.to_numpy() != fold) & ~is_val)[0]
-    return tr, np.nonzero(is_val)[0], te
+    keep = ~never_trained(df, fold)
+    tr = np.nonzero((df.fold.to_numpy() != fold) & ~is_val & keep)[0]
+    return tr, np.nonzero(is_val & keep)[0], te
 
 
-def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None):
+def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None, led=None):
     """extra: (rows, labels) of the extra pictures (their rows follow CMMD's, in `pix`); aux: (masks, has) of CMMD's outlines.
-    Returns (held-out rows, their logits, best early-stop AUROC, history, info dict, best_state, mean, sd)."""
+    Returns (held-out rows, their logits, best early-stop AUROC, history, info dict, best_state, mean, sd).
+    With `led` (the run's ledger) the curve gets the step loss every 50 steps and each epoch's loss, early-stop AUROC, lr and seconds."""
     import torch
     import torch.nn as nn
     from core import ckpt
@@ -1441,6 +1587,11 @@ def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None
     widths = o["widths"] or reader.CFG["widths"]
     dropout = reader.CFG["dropout"] if o["dropout"] is None else o["dropout"]
     tr, va, te = split_fold(df, fold)
+    tv = isinstance(pix, PairPix)
+    if tv:      # idea 199: one row per breast; a breast trains only when neither of its two pictures is left out of training
+        keep = ~never_trained(df, fold)
+        tr, va = (r[pix.anchor[r] & keep[pix.a[r]] & keep[pix.b[r]]] for r in (tr, va))
+        te = te[pix.anchor[te]]
     K = o.get("found") or 1
     pb = max(1, o["batch"] // K)     # K = 1 without found: the batch is o["batch"]
     y = df.label.to_numpy().astype(np.float32)
@@ -1450,10 +1601,12 @@ def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None
     torch.manual_seed(run_seeds(o, fold)[0])
     net = make_net(reader, widths, dropout, aux is not None, pool=o.get("pool")).to(dev)
     if o.get("init"):     # a starting point only: a resumed partial below overwrites it
-        cbis_module().load_init(net, o["init"])
+        cbis_module().load_init(net, o["init"], path=init_paths()[o["init"]])
     if o.get("init_version"):
         check_init_folds(df, o["init_version"], fold)
         load_init_version_net(net, o["init_version"], fold)
+    if tv:
+        net = _build_two_view_class()(net, reader.LUNG_STAGES).to(dev)
     n_cmmd = len(df)
     opt = torch.optim.AdamW(net.parameters(), lr=o["lr"], weight_decay=o["weight_decay"])
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=o["epochs"])
@@ -1470,6 +1623,7 @@ def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None
     loss_fn = nn.BCEWithLogitsLoss()
     every = ckpt.Every()
     cuda = dev.type == "cuda"
+    gstep = 0                                           # the global step, for the ledger's train.loss@step
     for ep in range(epoch, o["epochs"]):
         net.train()
         t0, tot, n = time.time(), 0.0, 0
@@ -1483,6 +1637,14 @@ def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None
                 if o.get("found"):
                     z = mil_max(z, K)
                 loss = loss_fn(z, yb.to(dev))
+            elif tv:
+                pr = pix.pair_rows(rb)
+                use = aux[1][pr]
+                m = torch.from_numpy(np.asarray(aux[0][np.where(use, pr, 0)])).to(dev).float()[:, None] / 255.0
+                x, m = augment(xb.to(dev).float() / 255.0, o, m=m)
+                with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=cuda):
+                    z, a = net.forward_both((x - mean) / sd)
+                loss = loss_fn(z.float().squeeze(1), yb.to(dev)) + o["aux_weight"] * aux_loss(a, m, torch.from_numpy(use).to(dev))
             else:
                 if o.get("found"):
                     crop_rows = (rb[:, None] * K + np.arange(K)[None, :]).reshape(-1)
@@ -1504,7 +1666,16 @@ def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
-            tot, n = tot + float(loss) * len(yb), n + len(yb)
+            if led is not None:
+                led.items(len(xb), "pictures")
+            lv = float(loss)
+            tot, n = tot + lv * len(yb), n + len(yb)
+            gstep += 1
+            if led is not None and gstep % 50 == 0:     # the loss read above, one point per 50 steps
+                try:
+                    led.point("train.loss@step", gstep, lv)
+                except Exception:  # noqa: BLE001  a record never fails the fold
+                    pass
         sched.step()
         a = auroc(y[va], predict(net, pix, va, mean, sd, dev, batch=max(1, 24 // K), places=K))
         hist.append({"epoch": ep + 1, "loss": tot / max(n, 1), "val_auroc": a})
@@ -1512,6 +1683,14 @@ def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None
             best, best_state = a, {k: v.detach().cpu().clone() for k, v in net.state_dict().items()}
         print("fold %d epoch %d/%d: loss %.4f, early-stop AUROC %.4f (best %.4f), %.0f s"
               % (fold, ep + 1, o["epochs"], tot / max(n, 1), a, best, time.time() - t0), flush=True)
+        if led is not None:                             # values this loop already holds; no new sync
+            try:
+                led.point("train.loss", ep + 1, tot / max(n, 1))
+                led.point("val.auroc", ep + 1, a)
+                led.point("lr", ep + 1, sched.get_last_lr()[0])
+                led.point("epoch_s", ep + 1, time.time() - t0)
+            except Exception:  # noqa: BLE001  a record never fails the fold
+                pass
         if every.due() or ep + 1 == o["epochs"]:
             ckpt.save_partial(partial, {"fingerprint": fingerprint, "net": net.state_dict(), "opt": opt.state_dict(),
                                         "sched": sched.state_dict(), "epoch": ep + 1, "best": best,
@@ -1519,7 +1698,7 @@ def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None
             every.mark()
     net.load_state_dict(best_state)
     info = {}
-    if aux is not None:
+    if aux is not None and not tv:
         if o.get("found"):
             dice, scored = aux_dice_crops(net, pix, aux[2], aux[3], va[aux[3][va]], K, mean, sd, dev,
                                           batch=max(1, 24 // K))
@@ -1541,8 +1720,8 @@ def parse_sets(items):
     o = dict(SETTINGS)
     for it in items or []:
         k, _, v = it.partition("=")
-        if k not in SETTINGS and k not in IDEA33 and k not in IDEA42 and k not in IDEA56 and k not in IDEA66 and k not in IDEA81:
-            sys.exit("unknown setting %r; known: %s" % (k, ", ".join(list(SETTINGS) + list(IDEA33) + list(IDEA42) + list(IDEA56) + list(IDEA66) + list(IDEA81))))
+        if k not in SETTINGS and k not in IDEA33 and k not in IDEA42 and k not in IDEA56 and k not in IDEA66 and k not in IDEA81 and k not in IDEA199:
+            sys.exit("unknown setting %r; known: %s" % (k, ", ".join(list(SETTINGS) + list(IDEA33) + list(IDEA42) + list(IDEA56) + list(IDEA66) + list(IDEA81) + list(IDEA199))))
         o[k] = json.loads(v)
     return drop_off(o)
 
@@ -1569,7 +1748,7 @@ def drop_off(o):
     else:
         o.pop("extra", None)
     if o.get("init"):
-        inits = cbis_module().INITS
+        inits = init_paths()
         if not isinstance(o["init"], str) or o["init"] not in inits:
             sys.exit("init must be one of %s, got %r" % (", ".join(sorted(inits)), o["init"]))
     else:
@@ -1593,12 +1772,26 @@ def drop_off(o):
             sys.exit("found cannot be used with lesions or extra")
     else:
         o.pop("found", None)
+    if o.get("twoview"):
+        if o["twoview"] is not True:
+            sys.exit("twoview must be true, got %r" % (o["twoview"],))
+        if o.get("lesions") or o.get("extra") or o.get("found") or o.get("pool"):
+            sys.exit("twoview cannot be used with lesions, extra, found or pool")
+    else:
+        o.pop("twoview", None)
     if o.get("init_version"):
         if not isinstance(o["init_version"], int) or isinstance(o["init_version"], bool):
             sys.exit("init_version must be an integer, got %r" % (o["init_version"],))
     else:
         o.pop("init_version", None)
     return o
+
+
+def expand_breasts(df, te, z, fold):
+    """Idea 199: (every picture row of fold `fold`, its breast's logit) from the breast rows te and their logits z."""
+    at = {(str(df.patient.iloc[i]), str(df.side.iloc[i])): float(v) for i, v in zip(te, z)}
+    rows = np.nonzero(df.fold.to_numpy() == fold)[0]
+    return rows, np.array([at[(str(df.patient.iloc[i]), str(df.side.iloc[i]))] for i in rows], np.float32)
 
 
 def train(version, folds, epochs, sets):
@@ -1632,6 +1825,8 @@ def train(version, folds, epochs, sets):
     else:
         df = load_index()
         pix = pixels()
+        if o.get("twoview"):
+            pix = PairPix(pix, df)
     d = out_dir(version)
     os.makedirs(d, exist_ok=True)
     extra, aux, fpd = None, None, {"version": version, "settings": o, "seed": SEED, "pictures": len(df)}
@@ -1657,7 +1852,7 @@ def train(version, folds, epochs, sets):
             aux = (aux[0], aux[1], found_masks_obj, found_has)
             fpd["found_masks"] = {"path": masks_path, "size": os.path.getsize(masks_path), "mtime": int(os.path.getmtime(masks_path))}
     if o.get("init"):
-        p = cbis_module().INITS[o["init"]]
+        p = init_paths()[o["init"]]
         fpd["init_file"] = {"path": p, "size": os.path.getsize(p), "mtime": int(os.path.getmtime(p))}
     if o.get("init_version"):
         files = {}
@@ -1679,7 +1874,9 @@ def train(version, folds, epochs, sets):
         with ledger.run("experiment", "mammo v%d train fold %d" % (version, k)) as led:
             led.settings_from(o)
             te, z, best, hist, info, best_state, mean, sd = train_fold(df, pix, k, o, dev, os.path.join(d, "fold%d.partial.pt" % k), fp + "|fold%d" % k,
-                                                                        extra, aux)
+                                                                        extra, aux, led=led)
+            if o.get("twoview"):    # every picture of a held-out breast takes its breast's score (the file shape the read takes)
+                te, z = expand_breasts(df, te, z, k)
             f = df.iloc[te][["path", "patient", "side", "view", "label", "fold"]].copy()
             f["logit"], f["p"] = z, 1.0 / (1.0 + np.exp(-z))
             torch.save({"net": best_state, "mean": mean, "sd": sd, "settings": o}, os.path.join(d, "fold%d.pt" % k))
@@ -1799,6 +1996,52 @@ def selftest():
             assert abs(ux - ox) < 1e-9 and abs(uy - oy) < 1e-9, (mir, ox, oy, ux, uy)
     assert np.array_equal(crop_at(a, 100, 50, False), crop) and np.array_equal(crop_at(a, 100, 50, True), crop[:, ::-1])
     print("selftest ok")
+    return 0
+
+
+def selftest_twoview():
+    """Idea 199 on the CPU: the pairing, one forward and backward pass of the two-view head (with the outline head), the
+    breast-to-picture expansion, and the settings."""
+    import pandas as pd
+    import torch
+    import torch.nn as nn
+    df = pd.DataFrame({"patient": ["a", "a", "a", "b", "b", "c", "d", "d"], "side": ["L", "L", "R", "L", "L", "R", "L", "L"],
+                       "view": ["MLO", "CC", "CC", "MLO", "MLO", "", "CC", "MLO"], "label": [1, 1, 0, 0, 0, 0, 1, 1],
+                       "fold": [0, 0, 0, 1, 1, 1, 2, 2]})
+    a, b, anchor = pair_table(df)
+    assert a.tolist() == [1, 1, 2, 3, 3, 5, 6, 6] and b.tolist() == [0, 0, 2, 3, 3, 5, 7, 7], (a, b)     # CC first; missing view twice
+    assert anchor.tolist() == [False, True, True, True, False, True, True, False], anchor
+    pp = PairPix(np.arange(8)[:, None], df)
+    assert pp[np.array([0, 6])].reshape(-1).tolist() == [1, 0, 6, 7]
+    assert parse_sets(["twoview=true"])["twoview"] is True and "twoview" not in parse_sets(["twoview=null"])
+    for bad in (["twoview=1"], ["twoview=true", 'pool="gated"'], ["twoview=true", "found=3"]):
+        try:
+            parse_sets(bad)
+        except SystemExit:
+            continue
+        raise AssertionError("%s was not refused" % bad)
+    te, z = expand_breasts(df, np.array([1, 2]), np.array([0.5, -1.0]), 0)
+    assert te.tolist() == [0, 1, 2] and z.tolist() == [0.5, 0.5, -1.0]
+    reader = reader_module()
+    torch.manual_seed(0)
+    net = make_net(reader, [8, 8, 8, 8, 8], 0.0, True)
+    net.eval()
+    x1 = torch.rand(4, 1, 64, 64)
+    with torch.no_grad():
+        single = net(x1).reshape(2, 2).mean(1)
+    tvn = _build_two_view_class()(net, reader.LUNG_STAGES)
+    tvn.eval()
+    with torch.no_grad():
+        got = tvn(x1).squeeze(1)
+    assert torch.allclose(got, single, atol=1e-5), (got, single)       # the start reads a breast as the mean of its two views
+    tvn.train()
+    z, aux = tvn.forward_both(x1)
+    assert z.shape == (2, 1) and aux.shape[0] == 4 and aux.shape[1] == 1, (z.shape, aux.shape)
+    loss = nn.BCEWithLogitsLoss()(z.squeeze(1), torch.tensor([1.0, 0.0])) \
+        + 0.5 * aux_loss(aux, torch.rand_like(aux), torch.tensor([True, False, True, True]))
+    loss.backward()
+    assert float(tvn.join.weight.grad.abs().sum()) > 0 and float(tvn.base.trunk[0][0].weight.grad.abs().sum()) > 0
+    print("selftest-twoview ok: pairing, one forward and backward pass (loss %.4f), expansion, settings" % float(loss))
     return 0
 
 
@@ -1930,6 +2173,9 @@ def selftest_idea33(df):
     # idea 42 step 2: init is absent when off, names a cbis.INITS key when on, and load_init copies every trunk tensor
     assert "init" not in parse_sets([]) and parse_sets([]) == dict(SETTINGS) and "init" not in parse_sets(["init=null"])
     assert parse_sets(["init=\"chest-v103\""])["init"] == "chest-v103"
+    # idea 155: nlbs.INITS joins the names init takes; cbis's keep their files
+    assert parse_sets(["init=\"nlbs-v1\""])["init"] == "nlbs-v1" and init_paths()["nlbs-v1"] == nlbs_module().INITS["nlbs-v1"]
+    assert all(init_paths()[k] == v for k, v in cbis_module().INITS.items())
     import tempfile
     rd = reader_module()
     inet = make_net(rd, rd.CFG["widths"], 0.0, True)
@@ -1948,6 +2194,14 @@ def selftest_idea33(df):
     assert b[0] - a[0] == 7919 and b[1] - a[1] == 7919
     assert "seed_offset" not in assign_folds.__code__.co_varnames and "seed_offset" not in split_fold.__code__.co_varnames
     assert all(np.array_equal(x, y) for x, y in zip(split_fold(df, 1), split_fold(df, 1)))
+    # never_trained: a held-out picture's copy in another fold is not trained on; a pair whose labels disagree is not trained on
+    import pandas as pd
+    t = pd.DataFrame({"patient": ["D1-0202", "D2-0284", "D1-0808", "D1-1292", "X"], "side": ["L", "L", "R", "R", "L"],
+                      "view": ["CC", "CC", "CC", "CC", "CC"], "fold": [1, 4, 2, 2, 0], "label": ["1", "1", "0", "1", "0"]})
+    assert never_trained(t, 1).tolist() == [False, True, True, True, False]
+    assert never_trained(t, 4).tolist() == [True, False, True, True, False]
+    assert never_trained(t, 0).tolist() == [False, False, True, True, False]
+    assert not never_trained(t.drop(columns="view"), 1).any()
     # breast_crop's transform: a marked 5 x 5 block lands where map_points says, mirrored or not; the polygon mask sits under it
     for side, cx, mark in (("right", 700, (560, 300)), ("left", 0, (140, 300))):
         a = np.zeros((900, 700), np.uint8)
@@ -2051,11 +2305,57 @@ def selftest_idea33(df):
         os.remove(tmp)
 
 
+def features(version, limit=None):
+    """The feature bench's ONE extraction pass (tools/screen_bench.py): each of version's five fold nets reads EVERY development picture,
+    so a head can be retrained on the frozen net of its own fold (train on that net's training pictures, score its held-out fold: the
+    same split the full run used). Saves work/eval/mammo/features-v<version>/: meta.csv (the index rows), emb-<k>.npy (N, C) float32 the
+    pooled embedding, cells-<k>.npy (N, K, C) uint8 the last map's cells with scale-<k>.npy (C,) (cell = code * scale; the map is
+    post-ReLU, so codes start at 0), extraction.json. CPU or card; nothing is trained."""
+    import torch
+    t0 = time.time()
+    ix = load_index()
+    n = len(ix) if limit is None else min(int(limit), len(ix))
+    pix = pixels("r")
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dst = os.path.join(OUT, "features-v%d" % version)
+    os.makedirs(dst, exist_ok=True)
+    rows = np.arange(n)
+    for k in range(FOLDS):
+        net, mean, sd = load_fold_net(version, k, dev)
+        emb = cells = None
+        with torch.no_grad():
+            for xb, _, r in batches(pix, rows, np.zeros(len(rows)), 16, False, 0):
+                x = ((xb.to(dev).float() / 255.0) - mean) / sd
+                if getattr(net, "channels_last", False):
+                    x = x.contiguous(memory_format=torch.channels_last)
+                f = net.trunk(x).float()                       # (B, C, h, w)
+                if emb is None:
+                    emb = np.zeros((n, f.shape[1]), np.float32)
+                    cells = np.zeros((n, f.shape[2] * f.shape[3], f.shape[1]), np.float16)
+                emb[r] = f.mean(dim=(2, 3)).cpu().numpy()
+                cells[r] = f.flatten(2).permute(0, 2, 1).cpu().numpy().astype(np.float16)
+        scale = np.maximum(np.asarray(cells.max(axis=(0, 1)), np.float32), 1e-6) / 255.0
+        q = np.zeros(cells.shape, np.uint8)
+        for a in range(0, n, 500):
+            q[a:a + 500] = np.clip(np.rint(cells[a:a + 500].astype(np.float32) / scale), 0, 255)
+        np.save(os.path.join(dst, "emb-%d.npy" % k), emb)
+        np.save(os.path.join(dst, "cells-%d.npy" % k), q)
+        np.save(os.path.join(dst, "scale-%d.npy" % k), scale)
+        print("net of fold %d: %d pictures, %.0fs" % (k, n, time.time() - t0), flush=True)
+    ix.iloc[:n].to_csv(os.path.join(dst, "meta.csv"), index=False)
+    with open(os.path.join(dst, "extraction.json"), "w") as fh:
+        json.dump({"pictures": int(n), "nets": FOLDS, "net_passes": int(n) * FOLDS, "cells_per_picture": int(q.shape[1]),
+                   "channels": int(q.shape[2]), "seconds": round(time.time() - t0, 1), "version": version, "device": dev.type}, fh)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for n in ("gate", "prepare", "selftest", "outlines"):
+    for n in ("gate", "prepare", "selftest", "selftest-twoview", "outlines", "regrid-outlines"):
         sub.add_parser(n)
+    pdf = sub.add_parser("pair-diff")
+    pdf.add_argument("--versions", required=True)
     pe = sub.add_parser("prepare-extra")
     pe.add_argument("--only", default=",".join(EXTRAS))
     c = sub.add_parser("compare")
@@ -2066,6 +2366,10 @@ def main():
     r.add_argument("--versions", required=True)
     r.add_argument("--against", default="")
     r.add_argument("--only-in", type=int, default=None)
+    r.add_argument("--both-views", action="store_true")
+    fe = sub.add_parser("features")
+    fe.add_argument("--version", type=int, required=True)
+    fe.add_argument("--limit", type=int, default=None)
     pl = sub.add_parser("prepare-lesions")
     pl.add_argument("--limit", type=int, default=None)
     lo = sub.add_parser("locate")
@@ -2087,6 +2391,8 @@ def main():
     e = sub.add_parser("eval")
     e.add_argument("--version", type=int, required=True)
     x = ap.parse_args()
+    if x.cmd == "selftest-twoview":
+        return selftest_twoview()
     if x.cmd == "gate":
         return gate()
     if x.cmd == "prepare":
@@ -2097,12 +2403,19 @@ def main():
         return evaluate(x.version)
     if x.cmd == "outlines":
         return outlines()
+    if x.cmd == "regrid-outlines":
+        return regrid_outlines()
+    if x.cmd == "pair-diff":
+        return pair_diff([int(v) for v in x.versions.split(",") if v])
     if x.cmd == "prepare-extra":
         return prepare_extra([e for e in x.only.split(",") if e])
     if x.cmd == "compare":
         return compare([int(v) for v in x.base.split(",")], [int(v) for v in x.new.split(",")], x.step)
     if x.cmd == "read":
-        return read([int(v) for v in x.versions.split(",") if v], [int(v) for v in x.against.split(",") if v], x.only_in)
+        return read([int(v) for v in x.versions.split(",") if v], [int(v) for v in x.against.split(",") if v], x.only_in,
+                    x.both_views)
+    if x.cmd == "features":
+        return features(x.version, x.limit)
     if x.cmd == "prepare-lesions":
         return prepare_lesions(x.limit)
     if x.cmd == "locate":

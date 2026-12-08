@@ -12,7 +12,7 @@ checked against the byte size NIH's folder lists, and gzip's own checksums are c
 archive unpacks (a damaged archive stops the unpack). Every download resumes. Nothing lands in the
 repository: everything goes under <Datasets>/public/nih-chestxray14/ (core/paths.py).
 
-Usage: python modalities/chest_xray/fetch_data.py [--no-extract] [--jobs 3]"""
+Usage: python modalities/chest_xray/fetch_data.py [--no-extract | --dev-only] [--jobs 3]"""
 import argparse
 import concurrent.futures
 import os
@@ -51,25 +51,35 @@ OUT = os.path.join(paths.DATASETS, "public", "nih-chestxray14")
 CTX = fetch.SetContext("nih-chestxray14")
 
 
-def unpack(path):
-    """Unpack one archive into OUT (its members are images/<name>.png); refuse escaping paths."""
+def test_names():
+    """The pictures of NIH's official test list (test_list.txt, fetched with the tables first)."""
+    with open(os.path.join(OUT, "test_list.txt"), encoding="utf-8") as f:
+        return {line.strip() for line in f if line.strip()}
+
+
+def unpack(path, skip=frozenset()):
+    """Unpack one archive into OUT (its members are images/<name>.png); refuse escaping paths. Members whose file name
+    is in `skip` (--dev-only: the test list) are never written, so a training machine never holds a test picture."""
     marker = path + ".extracted"
     if os.path.exists(marker):
         return "already unpacked"
-    n = 0
+    n = left = 0
     with tarfile.open(path, "r:gz") as t:
         for m in t:
             p = os.path.normpath(os.path.join(OUT, m.name))
             if not p.startswith(os.path.abspath(OUT) + os.sep) or not (m.isfile() or m.isdir()):
                 raise SystemExit("%s: entry escapes the folder or is not a file: %s" % (path, m.name))
+            if m.isfile() and os.path.basename(m.name) in skip:
+                left += 1
+                continue
             t.extract(m, OUT)
             n += m.isfile()
     with open(marker, "w") as f:
-        f.write("%d files\n" % n)
-    return "unpacked %d files" % n
+        f.write("%d files, %d test-list pictures left out\n" % (n, left))
+    return "unpacked %d files, %d test-list pictures left out" % (n, left)
 
 
-def one(item, extract):
+def one(item, extract, skip=frozenset(), drop_archive=False):
     name, url, size = item
     dst = os.path.join(OUT, name)
     if not os.path.exists(dst) and os.path.exists(dst + ".extracted"):
@@ -84,7 +94,10 @@ def one(item, extract):
     if os.path.getsize(dst) != size:
         raise SystemExit("%s: %d bytes, NIH lists %d. Delete it and run again." % (name, os.path.getsize(dst), size))
     if extract and name.endswith(".tar.gz"):
-        msg += "; " + unpack(dst)
+        msg += "; " + unpack(dst, skip)
+        if drop_archive:                                   # the archive holds test pictures too: gone once unpacked
+            os.remove(dst)
+            msg += "; archive removed"
     print("%s: %s" % (name, msg), flush=True)
 
 
@@ -92,14 +105,24 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-extract", action="store_true")
     ap.add_argument("--jobs", type=int, default=3)
+    ap.add_argument("--dev-only", action="store_true",
+                    help="leave NIH's test-list pictures out of the unpack and delete each archive once unpacked "
+                         "(a training machine never holds a test picture)")
     a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
     print("NIH ChestX-ray14: %d archives and %d tables, %.1f GB, into %s"
           % (len(ARCHIVES), len(TABLES), sum(s for _, _, s in ARCHIVES + TABLES) / 1e9, OUT), flush=True)
     for t in TABLES:
         one(t, False)
+    if a.dev_only and a.no_extract:
+        raise SystemExit("--dev-only unpacks without the test list; it cannot keep the archives (--no-extract)")
+    skip = frozenset(test_names()) if a.dev_only else frozenset()
     with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as pool:
-        list(pool.map(lambda it: one(it, not a.no_extract), ARCHIVES))
+        list(pool.map(lambda it: one(it, not a.no_extract, skip, a.dev_only), ARCHIVES))
+    if a.dev_only:
+        here = [n for n in skip if os.path.exists(os.path.join(OUT, "images", n))]
+        if here:
+            raise SystemExit("--dev-only: %d test-list pictures are in images/ (first %s)" % (len(here), here[0]))
     pngs = len(os.listdir(os.path.join(OUT, "images"))) if os.path.isdir(os.path.join(OUT, "images")) else 0
     print("nih-chestxray14: done, %d pictures in images/" % pngs, flush=True)
 

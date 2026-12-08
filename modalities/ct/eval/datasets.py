@@ -1,9 +1,15 @@
 """The CT dataset: where the scans are, which structures are labelled, and the guard that keeps the
 test split shut.
 
-One dataset, for now. The TotalSegmentator dataset v2.0.1 (CC BY 4.0, LICENSING.md) is 1,228
-clinical CT scans resampled to 1.5 mm, each with expert masks of 117 anatomical structures. It lives
-outside the repository, under `<Datasets>/public/totalsegmentator/`.
+One dataset, for now. The TotalSegmentator dataset v3.0.0 (CC BY 4.0, LICENSING.md; Zenodo 22688904) is
+1,939 clinical CT scans resampled to 1.5 mm, each with expert masks of 117 anatomical structures. It lives
+outside the repository: its master copy is the publisher's zip in the Backblaze bucket
+(`datasets/totalsegmentator-v300`, read by byte range: tools/cloud_store.py), and an AWS box unpacks the
+development scans to `<Datasets>/public/totalsegmentator-v300/Totalsegmentator_dataset_v300/` (or wherever
+TOTALSEGMENTATOR_ROOT says). The line moved from v2.0.1 (Zenodo 10047292, 1,228 scans) on 2026-11-06: v3.0.0's
+masks of the same 1,139 development scans agree with v2.0.1's at only 0.948 mean Dice over structures, about the
+size of the gap to the published reference, so the old labels were what the line was being held to. In v3.0.0
+`vertebrae_S1` is gone (folded into `sacrum`, 28% larger on average) and `vertebrae_L6` is new (21 of the 1,139).
 
 Two things here differ from the X-ray sets and both shape everything downstream:
 
@@ -12,10 +18,11 @@ institute, the scanner and the subject's age and sex, and nothing that ties two 
 So a scan is the resampling unit, exactly as an image is for FracAtlas, and the scorecard has to say
 so rather than implying a patient-level split it cannot do.
 
-**The authors published their own split**, 1,082 train, 57 validation, 89 test. We keep their test
+**The authors published their own split**, 1,830 train and 109 test in v3.0.0. We keep their test
 set as the locked test rather than cutting a new one. It is the honest choice twice over: it is a
 split nobody here chose after seeing any result, and it is the split the published numbers for this
-dataset were produced on, so a comparison means something.
+dataset were produced on, so a comparison means something. (split.py's extend_v3 says how the
+v2.0.1 split was carried over: 24 old test scans retired, never trained on.)
 
 Column names, structure names and strata are the contract in METRICS_SPEC.md; nothing here may
 change them without changing that document first."""
@@ -29,20 +36,21 @@ from core import paths  # noqa: E402
 
 SEED = 20261001
 PUBLIC = os.path.join(paths.DATASETS, "public")
-NAME = "totalsegmentator"
+NAME = "totalsegmentator-v300"
 
 SET = {
-    "root": os.environ.get("TOTALSEGMENTATOR_ROOT", os.path.join(PUBLIC, "totalsegmentator")),
+    "root": os.environ.get("TOTALSEGMENTATOR_ROOT",
+                           os.path.join(PUBLIC, "totalsegmentator-v300", "Totalsegmentator_dataset_v300")),
     "index": ("meta.csv", "utf-8-sig", ";"),
     "key": "image_id",
     "patient": None,                      # not published: the scan is its own unit
     "scan": "ct.nii.gz",
     "masks": "segmentations",
-    "doi": "10.5281/zenodo.10047292",
+    "doi": "10.5281/zenodo.22688904",
     "cite": ("Wasserthal, Breit, Meyer, Pradella, Hinck, Sauter, Heye, Boll, Cyriac, Yang, Bach, "
              "Segeroth, 'TotalSegmentator: Robust Segmentation of 104 Anatomic Structures in CT "
              "Images', Radiology: Artificial Intelligence 5(5) (2023), doi:10.1148/ryai.230024; "
-             "dataset v2.0.1 doi:10.5281/zenodo.10047292, CC BY 4.0"),
+             "dataset v3.0.0 doi:10.5281/zenodo.22688904, CC BY 4.0"),
     # stratum -> (column, "is"|"is not"|"contains", value). `all` is every in-scope scan.
     # Declared here, before anything is trained, because a stratum chosen after a result is not a
     # finding. Each one is a way the scans genuinely differ, not a way to find a flattering subset.
@@ -72,9 +80,10 @@ def index():
     f = os.path.join(root(), name)
     if not os.path.exists(f):
         raise SystemExit(
-            "The TotalSegmentator dataset is not at %s. Fetch it with "
-            "`python modalities/ct/fetch_data.py all`, or point TOTALSEGMENTATOR_ROOT at a copy. "
-            "It is CC BY 4.0; the licence row is in LICENSING.md." % root())
+            "The TotalSegmentator v3.0.0 dataset is not at %s. Its master copy is the bucket's "
+            "datasets/totalsegmentator-v300 (the publisher's zip): `python tools/cloud_store.py presign "
+            "totalsegmentator-v300 ...` then `pull-urls` on the machine that needs it (tools/remote/aws/v3cache.sh), "
+            "or point TOTALSEGMENTATOR_ROOT at a copy. It is CC BY 4.0; the licence row is in LICENSING.md." % root())
     d = pd.read_csv(f, sep=sep, encoding=encoding)
     d = d.rename(columns={"split": "given_split"})
     d["age"] = pd.to_numeric(d["age"], errors="coerce")

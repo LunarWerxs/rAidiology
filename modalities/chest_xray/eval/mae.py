@@ -1,7 +1,10 @@
 """Chest reader from masked-autoencoder pretraining (idea 106).
 
 pretrain: a ViT-S/16 learns to rebuild the 90% of each picture that is masked (He et al. 2021, masked autoencoders) on the
-unlabelled chest X-ray pool, simsiam's ssl_pool_288.npy, which holds no picture of NIH's test list.
+unlabelled chest X-ray pool, simsiam's ssl_pool_288.npy. It must hold no picture of NIH's test list: guard_nih checks the
+NIH rows by name, and since 2026-10-13 the build also leaves out other collections' copies of test-list pictures
+(simsiam.nih_lookalikes) and open_pool refuses a pool built without that check. mae-v1 predates it: its pool carried 901
+test-list pictures re-packed in Kiran and Jabeen's normals, two of them contrast-edited (DISTRUST 98, 108).
 finetune: that encoder with one new linear layer reads NIH ChestX-ray14's fifteen labels, with reader.py's table, folds,
 early-stop pictures and labels, and writes reader-v<V>/ in reader.py's format, so compare.py and chest_soup.py logits read it.
 finetune-taix: the same encoder on TAIX-Ray's eight findings, with taix.py's rows, early stopping and val report, writing
@@ -14,14 +17,20 @@ train does, so mammo.py read takes the version.
 No pretrained weights: timm's model code builds the ViT from random initialisation, and nothing is downloaded (HF_HUB_OFFLINE=1).
 
 Usage:
-  python modalities/chest_xray/eval/mae.py pretrain --version N [--epochs 200] [--until N] [--batch 256] [--card-gb 4.5] [--pool-on-card] [--compile]
-  python modalities/chest_xray/eval/mae.py finetune --version V --mae N [--folds 0] [--epochs 75] [--batch 128] [--card-gb 4.5]
+  python modalities/chest_xray/eval/mae.py pretrain --version N [--epochs 200] [--until N] [--batch 256] [--card-gb 4.5] [--pool-on-card] [--compile] [--set vit=b16]
+  python modalities/chest_xray/eval/mae.py finetune --version V --mae N [--folds 0] [--epochs 75] [--batch 128] [--card-gb 4.5] [--set compile=true fused_adam=true]
+  python modalities/chest_xray/eval/mae.py bench --what pretrain|finetune [--px 224] [--batch 64] [--compare] [--set vit=b16 compile=true fused_adam=true]
   python modalities/chest_xray/eval/mae.py finetune-taix --version V --mae N [--epochs 30] [--batch 128] [--card-gb 4.5]
   python modalities/chest_xray/eval/mae.py pretrain-mammo --version N [--epochs 200] [--until N] [--batch 256] [--card-gb 4.5] [--pool-on-card] [--compile]
   python modalities/chest_xray/eval/mae.py finetune-cmmd --version V --mae-mammo N [--folds 0,1,2,3,4] [--epochs 50] [--batch 32] [--card-gb 4.5]
   python modalities/chest_xray/eval/mae.py selftest
+
+--set vit=b16 (idea 156) pretrains a ViT-B/16 (width 768, depth 12, 12 heads; the decoder as today); finetune takes the size
+from the encoder it reads. --set compile=true and fused_adam=true (idea 161) are speed options of the fine-tune step: neither
+enters a fingerprint, both need the card. bench times one step on synthetic tensors for a stage 1.
 """
 import argparse
+import copy
 import glob
 import inspect
 import json
@@ -46,7 +55,7 @@ sys.path.insert(0, HERE)
 import reader  # noqa: E402  (binds xd, core, datasets, prepare and split as reader.py does)
 import simsiam  # noqa: E402
 import taix  # noqa: E402  (TAIX-Ray's splits, augmentation, predict and val report)
-from core import card, ckpt, ledger, paths, polite  # noqa: E402
+from core import card, ckpt, ledger, paths, polite, sets  # noqa: E402
 from core.rows import FileRows  # noqa: E402
 # the mammograms: mammo.py's table and pictures, omama.py's pool (appended, so the chest modules above keep their names)
 sys.path.append(os.path.join(os.path.dirname(os.path.dirname(HERE)), "mammo", "eval"))
@@ -73,6 +82,9 @@ POOL_CHUNK_BYTES = 1 << 30    # --pool-on-card reads the memory map this many by
 CARD_SPARE_GB = 6             # --pool-on-card needs this much free card memory beyond the pool
 COMPILE_MODE = "max-autotune-no-cudagraphs"
 MAMMO_PX = (omama.PH, omama.PW)   # the mammogram pool's picture, 512 x 320: 32 x 20 patches
+VIT_SIZES = {"s16": ENC, "b16": {"dim": 768, "depth": 12, "heads": 12}}   # --set vit= (idea 156); s16 is ENC
+SETTINGS = ("vit", "compile", "fused_adam")   # the keys --set may name
+BENCH_WARM, BENCH_STEPS, BENCH_PAIRS = 10, 30, 3   # bench: untimed steps (the compile among them), timed steps a window, windows
 
 
 def mae_dir(n):
@@ -329,18 +341,24 @@ def card_batches(pool_t, parts, dev):
 
 
 class Compiled:
-    """The MAE model's forward through torch.compile, for training only. The plain module keeps the state_dict, so no
+    """A model's forward (the MAE's, or ChestViT's with --set compile) through torch.compile, for training only. The plain module keeps the state_dict, so no
     '_orig_mod.' prefix reaches a checkpoint. COMPILE_MODE is tried first; if the compile fails on a call, the default mode
     is used from then on."""
 
     def __init__(self, model, say=print):
+        import importlib.util  # noqa: PLC0415
+        if reader.DEV.type == "cuda" and importlib.util.find_spec("triton") is None:
+            # 2026-10-13: idea 161's bench leased the card in _tools/venv (torch 2.6, no Triton) and died at its first
+            # compiled step, after the default-mode retry below failed the same way
+            raise SystemExit("torch.compile on the card needs the triton-windows package, which %s lacks: run in "
+                             "../_tools/venv-next" % sys.executable)
         self.model, self.say = model, say
         self.mode = COMPILE_MODE
         self.fn = torch.compile(model, mode=self.mode)
 
-    def __call__(self, x, g):
+    def __call__(self, *args):
         try:
-            return self.fn(x, g)
+            return self.fn(*args)
         except Exception as e:  # noqa: BLE001  a compiler that cannot build this mode: the default one is tried once
             if self.mode == "default":
                 raise
@@ -348,7 +366,45 @@ class Compiled:
                      % (self.mode, type(e).__name__, str(e)[:200]))
             self.mode = "default"
             self.fn = torch.compile(self.model)
-            return self.fn(x, g)
+            return self.fn(*args)
+
+
+def size_of(so):
+    """(enc, name) for the encoder --set vit names (idea 156: 'b16'), else (ENC, None), so nothing a run records changes
+    without the setting."""
+    name = so.get("vit")
+    if name is None:
+        return ENC, None
+    if name not in VIT_SIZES:
+        raise SystemExit("--set vit=%r is not one of %s" % (name, ", ".join(sorted(VIT_SIZES))))
+    return VIT_SIZES[name], name
+
+
+def arch_of(dims):
+    """The arch name of an encoder's dim, depth and heads: vit-s16, vit-b16, or the three numbers."""
+    for name, enc in VIT_SIZES.items():
+        if all(dims[k] == enc[k] for k in ("dim", "depth", "heads")):
+            return "vit-" + name
+    return "vit-%d-%d-%d" % (dims["dim"], dims["depth"], dims["heads"])
+
+
+def speed_of(so, say=print):
+    """(compile, fused_adam) from --set (idea 161): speed options only, in no fingerprint and no encoder's settings. Both
+    need the card: on the processor they are dropped with a printed note, never faked."""
+    for k in ("compile", "fused_adam"):
+        if not isinstance(so.get(k, False), bool):
+            raise SystemExit("--set %s wants true or false, not %r" % (k, so[k]))
+    compile_, fused = so.get("compile", False), so.get("fused_adam", False)
+    if (compile_ or fused) and reader.DEV.type != "cuda":
+        say("compile and fused_adam need the card; this processor run steps plain")
+        return False, False
+    return compile_, fused
+
+
+def adamw(groups, lr, betas, fused=False):
+    """AdamW over param_groups' groups. fused (--set fused_adam) takes the card's fused kernel; without it fused=None, the
+    default every run so far was built with."""
+    return torch.optim.AdamW(groups, lr=lr, betas=betas, fused=True if fused else None)
 
 
 def save_encoder(vit, path, settings):
@@ -371,7 +427,7 @@ def load_encoder(path, px, drop_path=0.0):
 
 
 def fit_mae(pool, out, epochs, batch, px, pool_info, enc=ENC, dec=DEC, until=None, say=print, pool_on_card=False,
-            compile_model=False, flip="h"):
+            compile_model=False, flip="h", led=None):
     """Pretrains to epoch min(until, epochs), continuing from out/partial.pt when it matches. Returns the history list.
     Writes encoder.pt once epoch `epochs` is done. pool_on_card and compile_model are speed options only: neither changes
     the result, so neither is in fp or the encoder's settings; meta.json records them under 'speed'. px is a side or an
@@ -420,7 +476,11 @@ def fit_mae(pool, out, epochs, batch, px, pool_info, enc=ENC, dec=DEC, until=Non
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
+            if led is not None:
+                led.items(len(x), "pictures")
             tot += loss.detach().double()
+            if led is not None and ((ep - 1) * steps + i + 1) % 50 == 0:
+                led.point("train.loss@step", (ep - 1) * steps + i + 1, float(loss))
             if (i + 1) % LOG_EVERY == 0:
                 say("  epoch %d step %d/%d  loss %.4f  %.0f pictures/s"
                     % (ep, i + 1, steps, float(tot) / (i + 1), (i + 1) * batch / (time.time() - t0)))
@@ -428,6 +488,9 @@ def fit_mae(pool, out, epochs, batch, px, pool_info, enc=ENC, dec=DEC, until=Non
         history.append({"epoch": ep, "loss": float(tot) / steps, "seconds": round(secs, 1),
                         "pictures_per_second": round(steps * batch / secs, 1)})
         say("epoch %3d  loss %.4f  %.0f s  %.0f pictures/s" % (ep, history[-1]["loss"], secs, history[-1]["pictures_per_second"]))
+        if led is not None:
+            led.point("train.loss", ep, history[-1]["loss"]).point("lr", ep, opt.param_groups[0]["lr"])
+            led.point("epoch_s", ep, secs).point("items_per_s", ep, history[-1]["pictures_per_second"])
         speed["pictures_per_second"][str(ep)] = history[-1]["pictures_per_second"]
         speed["compile_mode"] = step.mode if compile_model else None
         save_json(os.path.join(out, "meta.json"), {"px": px, "epochs": epochs, "batch": batch, "lr": base, "mask_ratio": MASK_RATIO,
@@ -443,7 +506,10 @@ def fit_mae(pool, out, epochs, batch, px, pool_info, enc=ENC, dec=DEC, until=Non
     return history
 
 
-def pretrain(version, epochs, batch, card_gb, until=None, pool_on_card=False, compile_model=False):
+def pretrain(version, epochs, batch, card_gb, until=None, pool_on_card=False, compile_model=False, so=None):
+    enc, size = size_of(so or {})
+    if set(so or {}) - {"vit"}:
+        raise SystemExit("pretrain takes --set vit only (its speed option is --compile)")
     out = mae_dir(version)
     if os.path.exists(os.path.join(out, "encoder.pt")):
         raise SystemExit("%s holds a finished encoder; move it away to pretrain again" % out)
@@ -459,10 +525,10 @@ def pretrain(version, epochs, batch, card_gb, until=None, pool_on_card=False, co
     torch.manual_seed(SEED)
     pool_info = {"file": os.path.basename(simsiam.POOL), "bytes": st.st_size, "mtime_ns": st.st_mtime_ns, "counts": counts}
     with ledger.run("experiment", "mae pretrain v%d" % version) as led:
-        led.settings_from({"epochs": epochs, "batch": batch, "px": PRE_PX, "mask_ratio": MASK_RATIO, "enc": ENC, "dec": DEC,
+        led.settings_from({"epochs": epochs, "batch": batch, "px": PRE_PX, "mask_ratio": MASK_RATIO, "enc": enc, "dec": DEC,
                            "lr_per_256": MAE_LR_PER_256})
-        hist = fit_mae(pool, out, epochs, batch, PRE_PX, pool_info, until=until, pool_on_card=pool_on_card,
-                       compile_model=compile_model)
+        hist = fit_mae(pool, out, epochs, batch, PRE_PX, pool_info, enc=enc, until=until, pool_on_card=pool_on_card,
+                       compile_model=compile_model, led=led)
         if os.path.exists(os.path.join(out, "encoder.pt")):
             print("encoder written: %s" % os.path.join(out, "encoder.pt"), flush=True)
         else:
@@ -503,7 +569,7 @@ def pretrain_mammo(version, epochs, batch, card_gb, until=None, pool_on_card=Fal
         led.settings_from({"epochs": epochs, "batch": batch, "size": [omama.PH, omama.PW], "flip": "v", "mask_ratio": MASK_RATIO,
                            "enc": ENC, "dec": DEC, "lr_per_256": MAE_LR_PER_256})
         hist = fit_mae(pool, out, epochs, batch, MAMMO_PX, pool_info, until=until, pool_on_card=pool_on_card,
-                       compile_model=compile_model, flip="v")
+                       compile_model=compile_model, flip="v", led=led)
         if os.path.exists(os.path.join(out, "encoder.pt")):
             print("encoder written: %s" % os.path.join(out, "encoder.pt"), flush=True)
         else:
@@ -514,8 +580,10 @@ def pretrain_mammo(version, epochs, batch, card_gb, until=None, pool_on_card=Fal
             led.number("peak_reserved_memory_gb", torch.cuda.max_memory_reserved() / 2 ** 30)
 
 
-def finetune_fold(df, pix, cache_row, labels, fold, epochs, batch, enc_path, px, part, fingerprint, say=print):
-    """Fine-tunes one fold from the saved encoder. Returns (model, info, held-out rows, their logits)."""
+def finetune_fold(df, pix, cache_row, labels, fold, epochs, batch, enc_path, px, part, fingerprint, say=print,
+                  speed=(False, False), led=None):
+    """Fine-tunes one fold from the saved encoder. Returns (model, info, held-out rows, their logits). speed is speed_of's
+    (compile, fused_adam): the training forward through Compiled, AdamW's fused kernel."""
     dev = reader.DEV
     tr, val, te, rng, _n_out = reader.fold_split(df, fold, {})
     mean, sd = reader.mean_sd(pix, cache_row[tr], px, rng)
@@ -524,7 +592,8 @@ def finetune_fold(df, pix, cache_row, labels, fold, epochs, batch, enc_path, px,
     steps = -(-len(tr) // batch)
     total, warm = epochs * steps, min(FT_WARM_EPOCHS, epochs) * steps
     base = FT_LR_PER_256 * batch / 256
-    opt = torch.optim.AdamW(param_groups(model, FT_WD, LAYER_DECAY, len(vit.blocks)), lr=base, betas=(0.9, 0.999))
+    opt = adamw(param_groups(model, FT_WD, LAYER_DECAY, len(vit.blocks)), base, (0.9, 0.999), speed[1])
+    fwd = Compiled(model, say) if speed[0] else model
     loss_fn = nn.BCEWithLogitsLoss()
     best, best_epoch, best_state, took, start = -1.0, 0, None, [], 1
     ck = ckpt.load_partial(part, fingerprint)
@@ -547,15 +616,24 @@ def finetune_fold(df, pix, cache_row, labels, fold, epochs, batch, enc_path, px,
             set_lr(opt, base * lr_factor((ep - 1) * steps + i, total, warm))
             x = (reader.xd.augment(reader.to_float(x, px), g, {}) - mean) / sd
             with amp():
-                out = model(x)
+                out = fwd(x)
             loss = loss_fn(out.float(), y)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
+            if led is not None:
+                led.items(len(rows), "pictures")
             tot += loss.detach().double() * len(rows)
+            if led is not None and ((ep - 1) * steps + i + 1) % 50 == 0:
+                led.point("fold%d.train.loss@step" % fold, (ep - 1) * steps + i + 1, float(loss))
+        lr_ep = opt.param_groups[0]["lr"]
         took.append(time.time() - t0)
         v, _ = reader.mean_auroc(reader.predict(model, pix, cache_row, labels, val, mean, sd, batch, px), labels[val])
         say("  epoch %2d  loss %.4f  early-stop auroc %.4f  %.0f s" % (ep, float(tot) / len(tr), v, took[-1]))
+        if led is not None:
+            led.point("fold%d.train.loss" % fold, ep, float(tot) / len(tr)).point("fold%d.val.auroc" % fold, ep, v)
+            led.point("fold%d.lr" % fold, ep, lr_ep).point("fold%d.epoch_s" % fold, ep, took[-1])
+            led.point("fold%d.items_per_s" % fold, ep, len(tr) / took[-1])
         if best_state is None or v > best + 1e-4:
             best, best_epoch = v, ep
             best_state = {k: t.detach().clone() for k, t in model.state_dict().items()}
@@ -570,20 +648,22 @@ def finetune_fold(df, pix, cache_row, labels, fold, epochs, batch, enc_path, px,
     return model, info, te, logit
 
 
-def run_finetune(out, version, mae, df, pix, cache_row, labels, folds, epochs, batch, px, enc_path, fingerprint, say=print):
+def run_finetune(out, version, mae, df, pix, cache_row, labels, folds, epochs, batch, px, enc_path, fingerprint, say=print,
+                 speed=(False, False), led=None):
     """Fine-tunes each fold from enc_path and writes out/ in reader.py's format (fold<k>.pt, meta.json, oof_logits.npz).
-    Returns (meta, the fold infos)."""
+    Returns (meta, the fold infos). The arch is the encoder's (vit-s16, or vit-b16 from --set vit=b16)."""
     n_lab = labels.shape[1]
     logit = np.full((len(df), n_lab), np.nan, np.float32)
     got_fold = np.full(len(df), -1, np.int8)
     infos = []
-    settings = {"arch": "vit-s16", "mae": mae, "px": px, "layer_decay": LAYER_DECAY, "drop_path": DROP_PATH,
+    enc_settings = torch.load(enc_path, map_location="cpu", weights_only=False, mmap=True)["settings"]
+    settings = {"arch": arch_of(enc_settings), "mae": mae, "px": px, "layer_decay": LAYER_DECAY, "drop_path": DROP_PATH,
                 "epochs": epochs, "batch": batch, "lr_per_256": FT_LR_PER_256, "weight_decay": FT_WD}
     for k in folds:
         path = os.path.join(out, "fold%d.pt" % k)
         part = reader.partial_path(out, k)
         net, info, rows, scores = finetune_fold(df, pix, cache_row, labels, k, epochs, batch, enc_path, px, part,
-                                                {**fingerprint, "fold": k}, say)
+                                                {**fingerprint, "fold": k}, say, speed, led=led)
         logit[rows], got_fold[rows] = scores, k
         reader.finish_fold(path, net, info, {**fingerprint, "fold": k}, settings, part)
         infos.append(info)
@@ -598,13 +678,20 @@ def run_finetune(out, version, mae, df, pix, cache_row, labels, folds, epochs, b
             "settings": settings, "seed": SEED, "folds": infos, "auroc": dict(zip(reader.datasets.LABELS, per)),
             "auroc_mean14": findings, "trained": time.strftime("%Y-%m-%d %H:%M:%S"),
             "device": torch.cuda.get_device_name(0) if reader.DEV.type == "cuda" else "cpu"}
+    if any(speed):
+        meta["speed"] = {"compile": speed[0], "fused_adam": speed[1]}
     save_json(os.path.join(out, "meta.json"), meta)
     return meta, infos
 
 
-def finetune(version, mae, folds, epochs, batch, card_gb):
+def finetune(version, mae, folds, epochs, batch, card_gb, so=None):
+    if "vit" in (so or {}):
+        raise SystemExit("finetune takes the size from the encoder it reads; --set vit belongs to pretrain")
+    speed = speed_of(so or {})
     out = reader.out_dir(version)
-    if os.path.exists(os.path.join(out, "meta.json")) or glob.glob(os.path.join(out, "fold*.pt")):
+    # a fold cut short (a card window's end) leaves only foldK.partial.pt, which run_finetune continues
+    if os.path.exists(os.path.join(out, "meta.json")) or [p for p in glob.glob(os.path.join(out, "fold*.pt"))
+                                                          if not p.endswith(".partial.pt")]:
         raise SystemExit("%s already holds a finished version; refusing to overwrite it" % out)
     enc_path = os.path.join(mae_dir(mae), "encoder.pt")
     if not os.path.exists(enc_path):
@@ -613,6 +700,11 @@ def finetune(version, mae, folds, epochs, batch, card_gb):
     lease(card_gb, "mae v%d finetune v%d" % (mae, version))
     reader.xd.CFG.update({k: reader.CFG[k] for k in ("rotate_deg", "translate", "jitter")})
     df, pix, cache_row, labels = reader.table(384)
+    smoke = int(os.environ.get("CHEST_SMOKE", "0") or 0)
+    if smoke:                      # a fleet job's smoke: the same fine-tune on a few hundred pictures (every fold has some)
+        keep = np.sort(np.random.default_rng(0).choice(len(df), smoke, replace=False))
+        df, cache_row, labels = df.iloc[keep].reset_index(drop=True), cache_row[keep], labels[keep]
+        print("SMOKE: %d of the development pictures" % smoke, flush=True)
     os.makedirs(out, exist_ok=True)
     print("pictures: %d development images, kept on disk (%s)" % (len(df), pix.shape), flush=True)
     st = os.stat(enc_path)
@@ -622,9 +714,10 @@ def finetune(version, mae, folds, epochs, batch, card_gb):
                                          "cache": reader.cache_identity(384), "dev_rows": int(len(df))}, sort_keys=True))
     with ledger.run("reader", "mae v%d finetune v%d folds %s" % (mae, version, "".join(map(str, folds)))) as led:
         led.settings_from({"epochs": epochs, "batch": batch, "px": FT_PX, "mae": mae, "layer_decay": LAYER_DECAY,
-                           "drop_path": DROP_PATH, "lr_per_256": FT_LR_PER_256})
+                           "drop_path": DROP_PATH, "lr_per_256": FT_LR_PER_256,
+                           **({"compile": True} if speed[0] else {}), **({"fused_adam": True} if speed[1] else {})})
         meta, infos = run_finetune(out, version, mae, df, pix, cache_row, labels, folds, epochs, batch, FT_PX, enc_path,
-                                   fingerprint)
+                                   fingerprint, speed=speed, led=led)
         for info in infos:
             led.number("fold%d.seconds" % info["fold"], info["seconds"], "s").number("fold%d.epochs" % info["fold"], info["epochs"], "count")
         for name, a in meta["auroc"].items():
@@ -636,7 +729,7 @@ def finetune(version, mae, folds, epochs, batch, card_gb):
     print("  %-20s %.4f" % ("mean of 14 findings", meta["auroc_mean14"]), flush=True)
 
 
-def taix_fit(out, version, mae, t, pix, enc_path, px, epochs, batch, cache_ident, until=None, say=print):
+def taix_fit(out, version, mae, t, pix, enc_path, px, epochs, batch, cache_ident, until=None, say=print, led=None):
     """Fine-tunes the encoder on TAIX's train rows, early-stopped on the held-out patients (taix.early_stop_split), and
     writes out/model.pt, out/val_logits.npz and out/val_verdict.json as taix.train does. Returns the report, or None when it
     stopped after epoch `until` (out/partial.pt keeps the rest for the next run)."""
@@ -694,13 +787,21 @@ def taix_fit(out, version, mae, t, pix, enc_path, px, epochs, batch, cache_ident
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
+            if led is not None:
+                led.items(len(rows), "pictures")
             tot += loss.detach().double() * len(rows)
+            if led is not None and ((ep - 1) * steps + i + 1) % 50 == 0:
+                led.point("train.loss@step", (ep - 1) * steps + i + 1, float(loss))
             pace.rest(time.time() - began)
             began = time.time()
+        lr_ep = opt.param_groups[0]["lr"]
         took.append(time.time() - t0)
         z_es = taix.predict(reader, model, pix, truth, es, mean, sd, batch, px, len(taix.NAMES))
         v, _ = reader.mean_auroc(taix.present_logits(z_es, False), truth[es])
         say("  epoch %2d  loss %.4f  early-stop auroc %.4f  %.0f s" % (ep, float(tot) / len(tr), v, took[-1]))
+        if led is not None:
+            led.point("train.loss", ep, float(tot) / len(tr)).point("val.auroc", ep, v)
+            led.point("lr", ep, lr_ep).point("epoch_s", ep, took[-1]).point("items_per_s", ep, len(tr) / took[-1])
         if best_state is None or v > best + 1e-4:
             best, best_epoch = v, ep
             best_state = {k: p.detach().clone() for k, p in model.state_dict().items()}
@@ -750,7 +851,7 @@ def finetune_taix(version, mae, epochs, batch, card_gb):
         led.settings_from({"epochs": epochs, "batch": batch, "px": FT_PX, "mae": mae, "layer_decay": LAYER_DECAY,
                            "drop_path": DROP_PATH, "lr_per_256": FT_LR_PER_256, "weight_decay": FT_WD,
                            "cfg": {k: reader.CFG[k] for k in ("rotate_deg", "translate", "jitter")}})
-        r = taix_fit(out, version, mae, t, pix, enc_path, FT_PX, epochs, batch, cache_ident)
+        r = taix_fit(out, version, mae, t, pix, enc_path, FT_PX, epochs, batch, cache_ident, led=led)
         info = r["info"]
         led.number("early_stop_auroc", info["early_stop_auroc"]).number("epochs", info["epochs"], "count")
         led.number("seconds", info["seconds"], "s")
@@ -776,7 +877,7 @@ def cmmd_predict(net, pix, rows, mean, sd, dev, batch, size):
     return out
 
 
-def cmmd_fold(df, pix, fold, size, epochs, batch, enc_path, part, fingerprint, until=None, say=print):
+def cmmd_fold(df, pix, fold, size, epochs, batch, enc_path, part, fingerprint, until=None, say=print, led=None):
     """Fine-tunes one CMMD fold from the saved encoder with finetune_fold's recipe, on mammo.py's rows, folds, pictures and
     augmentation (mammo.augment with mammo's default settings), early-stopped on the early-stop patients' AUROC. Returns None
     when it stopped after epoch `until` (part keeps the rest), else a dict: the best epoch's state, the held-out rows and
@@ -821,11 +922,19 @@ def cmmd_fold(df, pix, fold, size, epochs, batch, enc_path, part, fingerprint, u
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
+            if led is not None:
+                led.items(len(xb), "pictures")
             tot += loss.detach().double() * len(rows)
+            if led is not None and ((ep - 1) * steps + i + 1) % 50 == 0:
+                led.point("train.loss@step", (ep - 1) * steps + i + 1, float(loss))
         secs = time.time() - t0
+        lr_ep = opt.param_groups[0]["lr"]
         v = mammo.auroc(df.label.to_numpy()[va], cmmd_predict(model, pix, va, mean, sd, dev, batch, size))
         hist.append({"epoch": ep, "loss": float(tot) / len(tr), "val_auroc": v, "seconds": round(secs, 1)})
         say("  epoch %2d  loss %.4f  early-stop auroc %.4f  %.0f s" % (ep, hist[-1]["loss"], v, secs))
+        if led is not None:
+            led.point("train.loss", ep, hist[-1]["loss"]).point("val.auroc", ep, v)
+            led.point("lr", ep, lr_ep).point("epoch_s", ep, secs).point("items_per_s", ep, len(tr) / secs)
         if best_state is None or v > best:
             best, best_epoch = v, ep
             best_state = {k: t.detach().cpu().clone() for k, t in model.state_dict().items()}
@@ -859,7 +968,8 @@ def cmmd_run(out, version, df, pix, folds, size, enc_path, settings, fp, until=N
             led.settings_from(settings)
             if reader.DEV.type == "cuda":
                 torch.cuda.reset_peak_memory_stats()
-            r = cmmd_fold(df, pix, k, size, settings["epochs"], settings["batch"], enc_path, part, fp + "|fold%d" % k, until, say)
+            r = cmmd_fold(df, pix, k, size, settings["epochs"], settings["batch"], enc_path, part, fp + "|fold%d" % k, until, say,
+                          led=led)
             if r is not None:
                 f = df.iloc[r["te"]][["path", "patient", "side", "view", "label", "fold"]].copy()
                 f["logit"], f["p"] = r["logit"], 1.0 / (1.0 + np.exp(-r["logit"]))
@@ -906,6 +1016,108 @@ def finetune_cmmd(version, mae, folds, epochs, batch, card_gb, size=MAMMO_PX, un
     print("\nout-of-fold AUROC (folds %s, %d pictures) -> %s" % (list(folds), len(oof), out))
     print("  %-20s %.4f" % ("malignant", mammo.auroc(oof.label, oof.logit)), flush=True)
     return True
+
+
+def bench(what, so, px, batch, compare=False, warm=BENCH_WARM, steps=BENCH_STEPS, pairs=BENCH_PAIRS, say=print):
+    """Steps a second and the card's peak for one training step on synthetic tensors (a stage 1 for ideas 156 and 161).
+    what: 'pretrain' (the MAE step, decoder and masking included) or 'finetune' (ChestViT's step on the fifteen labels, drop
+    path on). --set vit names the size, compile and fused_adam the speed options. compare=True also builds today's step
+    (plain forward, default AdamW) from the same weights and batches, times the two in `pairs` alternating windows, and
+    reports the gap between their mean losses over the warm-up steps as the smoke check; the second arm's peak includes
+    the first arm's weights. Each window is `steps` steps after `warm` untimed ones. Returns the record."""
+    enc, size = size_of(so)
+    compile_, fused = speed_of(so, say)
+    dev = reader.DEV
+    cuda = dev.type == "cuda"
+    h, w = as_hw(px)
+    n_lab = len(reader.datasets.LABELS)
+    torch.manual_seed(SEED)
+    if what == "pretrain":
+        net = MAE(px, enc, DEC)
+        lr, betas = 0.1 * MAE_LR_PER_256 * batch / 256, (0.9, 0.95)
+    else:
+        net = ChestViT(make_vit(px, enc["dim"], enc["depth"], enc["heads"], DROP_PATH), n_lab)
+        lr, betas = 0.1 * FT_LR_PER_256 * batch / 256, (0.9, 0.999)
+    gen = torch.Generator().manual_seed(SEED)
+    xs = torch.randn((4, batch, 1, h, w), generator=gen).to(dev)
+    ys = (torch.rand((4, batch, n_lab), generator=gen) < 0.1).float().to(dev)
+    loss_fn = nn.BCEWithLogitsLoss()
+
+    def make_step(c, f):
+        model = copy.deepcopy(net).to(dev).train()
+        groups = param_groups(model, 0.05) if what == "pretrain" else param_groups(model, FT_WD, LAYER_DECAY, enc["depth"])
+        opt = adamw(groups, lr, betas, f)
+        fwd = Compiled(model, say) if c else model
+        g = torch.Generator(device=dev).manual_seed(SEED)
+        done = [0]
+
+        def step():
+            i = done[0] % len(xs)
+            done[0] += 1
+            with amp():
+                if what == "pretrain":
+                    loss = fwd(xs[i], g)
+                else:
+                    out = fwd(xs[i])
+            if what != "pretrain":
+                loss = loss_fn(out.float(), ys[i])
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            return loss.detach()
+        return step, fwd
+
+    def timed(step):
+        if cuda:
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        for _ in range(steps):
+            step()
+        if cuda:
+            torch.cuda.synchronize()
+        return steps / (time.perf_counter() - t0)
+
+    arms = [("today", False, False), ("set", compile_, fused)] if compare else [("set", compile_, fused)]
+    rec = {"what": what, "vit": size or "s16", "params_m": round(sum(p.numel() for p in net.parameters()) / 1e6, 1),
+           "px": [h, w], "batch": batch, "compile": compile_, "fused_adam": fused, "warm": warm, "steps": steps,
+           "device": torch.cuda.get_device_name(0) if cuda else "cpu", "warm_loss": {}, "peak_reserved_gb": {},
+           "steps_per_second": {}}
+    run, fwds = {}, {}
+    for name, c, f in arms:
+        if cuda:
+            torch.cuda.reset_peak_memory_stats()
+        torch.manual_seed(SEED)
+        run[name], fwds[name] = make_step(c, f)
+        rec["warm_loss"][name] = [round(float(run[name]()), 5) for _ in range(warm)]
+        rec["peak_reserved_gb"][name] = round(torch.cuda.max_memory_reserved() / 2 ** 30, 2) if cuda else None
+    for _ in range(pairs if compare else 1):
+        for name, _c, _f in arms:
+            rec["steps_per_second"].setdefault(name, []).append(round(timed(run[name]), 3))
+    best = {k: float(np.median(v)) for k, v in rec["steps_per_second"].items()}
+    rec["pictures_per_second"] = {k: round(v * batch, 1) for k, v in best.items()}
+    if compare:
+        rec["ratio"] = [round(s / t, 3) for s, t in zip(rec["steps_per_second"]["set"], rec["steps_per_second"]["today"])]
+        rec["warm_loss_gap"] = round(abs(float(np.mean(rec["warm_loss"]["set"])) - float(np.mean(rec["warm_loss"]["today"]))), 5)
+    if compile_:
+        rec["compile_mode"] = fwds["set"].mode
+    return rec
+
+
+def run_bench(what, so, px, batch, card_gb, compare, warm, steps, pairs):
+    lease(card_gb, "mae bench %s" % what)
+    with ledger.run("experiment", "mae bench %s" % what) as led:
+        led.settings_from({"what": what, "px": px, "batch": batch, "compare": compare, "warm": warm, "steps": steps,
+                           "pairs": pairs, **(so or {})})
+        rec = bench(what, so or {}, px, batch, compare, warm, steps, pairs)
+        for name, v in rec["pictures_per_second"].items():
+            led.number("pictures_per_second.%s" % name, v, "pictures/s")
+        for name, v in rec["peak_reserved_gb"].items():
+            if v is not None:
+                led.number("peak_reserved_memory_gb.%s" % name, v, "GB")
+        if compare:
+            led.number("speedup_median", float(np.median(rec["ratio"])), "x").number("warm_loss_gap", rec["warm_loss_gap"])
+    print(json.dumps(rec, indent=1), flush=True)
+    return rec
 
 
 def selftest():
@@ -1140,6 +1352,42 @@ def selftest():
         assert a9.cmd == "finetune-cmmd" and a9.folds == [0, 1, 2, 3, 4] and a9.epochs == 50 and a9.batch == 32 and a9.mae == 1
         p9 = build_parser().parse_args(["pretrain-mammo", "--version", "1", "--pool-on-card", "--compile"])
         assert p9.pool_on_card and p9.compile_model and p9.epochs == 200 and p9.batch == 256
+        # (xii) ideas 156 and 161: --set vit sizes the encoder, compile and fused_adam drop on the processor with a note, the
+        # arch comes from the encoder's dims, and bench returns a paired record (both arms plain here: the same losses)
+        assert size_of({}) == (ENC, None) and size_of({"vit": "b16"}) == (VIT_SIZES["b16"], "b16")
+        for bad in ({"vit": "l16"},):
+            try:
+                size_of(bad)
+                raise AssertionError("size_of took %r" % (bad,))
+            except SystemExit:
+                pass
+        assert arch_of(ENC) == "vit-s16" and arch_of(VIT_SIZES["b16"]) == "vit-b16" and arch_of(tiny_enc) == "vit-64-2-2"
+        notes = []
+        assert speed_of({"compile": True, "fused_adam": True}, notes.append) == (False, False) and notes
+        assert speed_of({}) == (False, False)
+        try:
+            speed_of({"compile": "yes"})
+            raise AssertionError("speed_of took a string")
+        except SystemExit:
+            pass
+        r12 = bench("finetune", {}, 32, 2, compare=True, warm=2, steps=1, pairs=2, say=notes.append)
+        assert r12["vit"] == "s16" and len(r12["ratio"]) == 2 and r12["warm_loss_gap"] < 1e-6, r12
+        assert all(math.isfinite(v) for v in r12["warm_loss"]["today"]) and r12["peak_reserved_gb"]["today"] is None, r12
+        r12b = bench("pretrain", {"vit": "b16"}, 64, 2, warm=1, steps=1, say=notes.append)
+        assert r12b["vit"] == "b16" and r12b["params_m"] > 85 and set(r12b["steps_per_second"]) == {"set"}, r12b
+        assert "ratio" not in r12b and math.isfinite(r12b["warm_loss"]["set"][0]), r12b
+        a12 = build_parser().parse_args(["bench", "--what", "finetune", "--compare", "--set", "compile=true", "fused_adam=true"])
+        assert a12.compare and a12.batch == 64 and sets.parse(a12.sets, SETTINGS) == {"compile": True, "fused_adam": True}
+        a12b = build_parser().parse_args(["pretrain", "--version", "9", "--set", "vit=b16"])
+        assert sets.parse(a12b.sets, SETTINGS) == {"vit": "b16"}
+        assert build_parser().parse_args(["finetune", "--version", "1", "--mae", "1"]).sets == []
+        for bad_call in (lambda: finetune(1, 1, (0,), 1, 2, 1.0, {"vit": "b16"}),
+                         lambda: pretrain(1, 1, 2, 1.0, so={"compile": True})):
+            try:
+                bad_call()
+                raise AssertionError("a misplaced --set was taken")
+            except SystemExit:
+                pass
     finally:
         reader.DEV, reader.out_dir = real_dev, real_out_dir
     print("selftest ok")
@@ -1158,6 +1406,7 @@ def build_parser():
                    help="load the whole pool onto the card once (a big card only); the same batches, values and loss")
     p.add_argument("--compile", dest="compile_model", action="store_true", default=False,
                    help="torch.compile the MAE forward for training (speed only; checkpoints keep plain keys)")
+    p.add_argument("--set", dest="sets", nargs="*", default=[], help="vit=b16 pretrains a ViT-B/16 (idea 156)")
     f = sub.add_parser("finetune")
     f.add_argument("--version", type=int, required=True)
     f.add_argument("--mae", type=int, required=True)
@@ -1165,6 +1414,21 @@ def build_parser():
     f.add_argument("--epochs", type=int, default=75)
     f.add_argument("--batch", type=int, default=128)
     f.add_argument("--card-gb", type=float, default=4.5)
+    f.add_argument("--set", dest="sets", nargs="*", default=[], help="compile=true, fused_adam=true (idea 161; speed only)")
+    b = sub.add_parser("bench")
+    b.add_argument("--what", choices=("pretrain", "finetune"), required=True)
+    b.add_argument("--px", type=int, default=None, help="default: PRE_PX for pretrain, FT_PX for finetune")
+    b.add_argument("--batch", type=int, default=64)
+    # the most of the card a process gets beside the desktop: the lease adds card.CUDA_OVERHEAD_GB (0.3) to the share and
+    # waits until nvidia-smi shows that much free. 2026-10-13: 10.09 asked for 10.39, over the budget, and was refused;
+    # then 9.79 (a 10.09 lease) waited 18 minutes for room that never came: the desktop held 1.80 GiB and the driver
+    # about 0.28, so 9.91 GiB was free. 9.5 leases 9.8.
+    b.add_argument("--card-gb", type=float, default=9.5)
+    b.add_argument("--compare", action="store_true", default=False, help="time today's step against the --set one in pairs")
+    b.add_argument("--warm", type=int, default=BENCH_WARM)
+    b.add_argument("--steps", type=int, default=BENCH_STEPS)
+    b.add_argument("--pairs", type=int, default=BENCH_PAIRS)
+    b.add_argument("--set", dest="sets", nargs="*", default=[], help="vit=b16, compile=true, fused_adam=true")
     t = sub.add_parser("finetune-taix")
     t.add_argument("--version", type=int, required=True)
     t.add_argument("--mae", type=int, required=True)
@@ -1205,7 +1469,11 @@ def main():
     if a.cmd == "selftest":
         selftest()
     elif a.cmd == "pretrain":
-        pretrain(a.version, a.epochs, a.batch, a.card_gb, a.until, a.pool_on_card, a.compile_model)
+        pretrain(a.version, a.epochs, a.batch, a.card_gb, a.until, a.pool_on_card, a.compile_model,
+                 sets.parse(a.sets, SETTINGS))
+    elif a.cmd == "bench":
+        px = a.px or (PRE_PX if a.what == "pretrain" else FT_PX)
+        run_bench(a.what, sets.parse(a.sets, SETTINGS), px, a.batch, a.card_gb, a.compare, a.warm, a.steps, a.pairs)
     elif a.cmd == "pretrain-mammo":
         pretrain_mammo(a.version, a.epochs, a.batch, a.card_gb, a.until, a.pool_on_card, a.compile_model)
     elif a.cmd == "finetune-cmmd":
@@ -1213,7 +1481,7 @@ def main():
     elif a.cmd == "finetune-taix":
         finetune_taix(a.version, a.mae, a.epochs, a.batch, a.card_gb)
     else:
-        finetune(a.version, a.mae, tuple(a.folds), a.epochs, a.batch, a.card_gb)
+        finetune(a.version, a.mae, tuple(a.folds), a.epochs, a.batch, a.card_gb, sets.parse(a.sets, SETTINGS))
 
 
 if __name__ == "__main__":

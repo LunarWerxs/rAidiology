@@ -1326,7 +1326,10 @@ PROBE = {}   # the selftest reads what the last train_fold did: steps run, where
 # the first hour of every fold, and then trained 2 to 6 hours more. The fold's last partial (300 s at most) is kept.
 def kill_reference(kill, fold, probe, cfg):
     """The point fold `fold` has to reach by step kill["step"] ({step, mm, dice, end}), from version kill["ref"]'s
-    meta.json; None with no kill line. Refused when the two curves are not like for like."""
+    meta.json; None with no kill line. Refused when the two curves are not like for like: other held-out scans, no
+    point by the step, another resolution at it, or, for a fold judged at the same step (not continued with init_from),
+    a reference whose phases up to the step's own ran other steps, rates, batches or warm-up: each phase's one-cycle
+    schedule spans its own steps, so the same step would sit at another learning rate."""
     if not kill:
         return None
     meta = json.load(open(os.path.join(model_dir(kill["ref"]), "meta.json"), encoding="utf-8"))
@@ -1342,15 +1345,26 @@ def kill_reference(kill, fold, probe, cfg):
     if not at:
         raise SystemExit("--kill-ref %d has no curve point at step %d or before for fold %d"
                          % (kill["ref"], kill["step"], fold))
-    done, mm = 0, None
+    done, mm, upto = 0, None, 0
     for ph in phases_of(cfg):
         done += ph["steps"]
+        upto += 1
         if kill["step"] <= done:
             mm = ph["mm"]
             break
     if mm != at[-1]["mm"]:
         raise SystemExit("--kill-step %d falls in a %s mm phase, but version %d's point is at %g mm: not like for like"
                          % (kill["step"], mm, kill["ref"], at[-1]["mm"]))
+    if not end:
+        keys = ("mm", "steps", "lr", "batch")
+        ref_cfg = meta.get("cfg") or {}
+        theirs = ([{k: ph.get(k) for k in keys} for ph in phases_of(ref_cfg)][:upto]
+                  if "phases" in ref_cfg or "steps" in ref_cfg else None)
+        mine = [{k: ph.get(k) for k in keys} for ph in phases_of(cfg)][:upto]
+        if theirs != mine or ref_cfg.get("warmup") != cfg.get("warmup"):
+            raise SystemExit("--kill-ref %d trained its phases up to step %d as %s (warm-up %s) and this fold as %s "
+                             "(warm-up %s): the same step sits at another learning rate, not like for like"
+                             % (kill["ref"], kill["step"], theirs, ref_cfg.get("warmup"), mine, cfg.get("warmup")))
     return dict(at[-1], end=end)
 
 
@@ -1480,6 +1494,7 @@ def train_fold(fold, cfg, version, force=False, kill=None):
             ct, lab, *prior = batch
             loss, again = train_step(net, ema, opt, sched, scaler, ct, lab, cfg, gen, step, forward, loss_fn,
                                      *prior)
+            led.items(len(ct), "cubes")
             retried += again
             seen += 1
             running = running + loss                 # on the card, read when the loop next waits
@@ -1494,6 +1509,7 @@ def train_fold(fold, cfg, version, force=False, kill=None):
                       % (fold, step, total, ph["mm"], running / seen, step / (time.time() - t0),
                          100 * pace.used(), 100 * waited / (time.time() - t0)), flush=True)
                 led.point("loss", step, running / seen)
+                led.point("lr", step, opt.param_groups[0]["lr"])
                 seen, running = 0, 0.0
             if step % cfg["curve_every"] == 0 or phase_ends:
                 # The step's own tensors go back to the allocator first: the look at held-out scans
@@ -1984,6 +2000,26 @@ def check_pair(meta, meta2, version, other):
         raise SystemExit("Versions %d and %d have different structures lists." % (version, other))
 
 
+def other_structures(version, names, allowed):
+    """Refuse a model trained on another structure list unless the read says it knows: its output channel i is
+    scored as the dataset's structure i, so a list that differs names some outputs wrongly. v133 (v2.0.1's labels) on
+    v3.0.0's data: its vertebrae_S1 output sits where v3.0.0 lists vertebrae_L6 (2026-11-06); nothing said so."""
+    with open(os.path.join(model_dir(version), "meta.json"), encoding="utf-8") as f:
+        theirs = json.load(f).get("structures") or []
+    if theirs == list(names):
+        return []
+    diff = [(i, theirs[i] if i < len(theirs) else None, names[i] if i < len(names) else None)
+            for i in range(max(len(theirs), len(names)))
+            if (theirs[i] if i < len(theirs) else None) != (names[i] if i < len(names) else None)]
+    said = ", ".join("%d: the model's %s is scored as %s" % d for d in diff[:6])
+    if not allowed:
+        raise SystemExit("version %d was trained on another structure list (%d position(s) differ: %s). Pass "
+                         "--other-structures to read it anyway, and leave those structures out of any comparison."
+                         % (version, len(diff), said))
+    print("other structures: version %d's list differs at %d position(s): %s" % (version, len(diff), said), flush=True)
+    return diff
+
+
 def predict(a):
     datasets.guard_test(a.split)
     with_version = getattr(a, "with_version", None)
@@ -2011,6 +2047,7 @@ def predict(a):
     limit_card_memory()
     split = load_split()
     names = datasets.structures()
+    other_structures(a.version, names, getattr(a, "other_structures", False))
     skipped = prepare.unprepared(a.split)
     os.makedirs(work_dir(a.version), exist_ok=True)
     out_dir = getattr(a, "out_dir", None) or prepare.OUT      # only the final pred file moves
@@ -2258,21 +2295,25 @@ def selftest(a=None):
                       "phases": [{"mm": 1.5, "steps": 6, "lr": 1e-3, "batch": 2},
                                  {"mm": 1.5, "steps": 4, "lr": 5e-4, "batch": 1}]}, 100)
         # the one-hour rule: behind the reference's curve at the judged step (0.5 against 0.9 less 0.01), the fold
-        # stops there; level within the margin (0.5 against 0.505), it trains on; a curve on other scans is refused
+        # stops there; level within the margin (0.5 against 0.505), it trains on; a curve on other scans is refused,
+        # and so is one whose first phase ran other steps (its step 6 sat at another point of its one-cycle schedule)
         scans = run(60)["curve_scans"]
-        for ref, dice, curve_scans, killed, steps in ((61, 0.9, scans, 6, 6), (62, 0.505, scans, None, 10),
-                                                      (63, 0.1, ["elsewhere"], None, 0)):
+        longer = {**cfg, "phases": [dict(ph, steps=ph["steps"] * 4) for ph in phases_of(cfg)]}
+        for ref, dice, curve_scans, ref_cfg, killed, steps in ((61, 0.9, scans, cfg, 6, 6), (62, 0.505, scans, cfg, None, 10),
+                                                               (63, 0.1, ["elsewhere"], cfg, None, 0),
+                                                               (64, 0.1, scans, longer, None, 0)):
             os.makedirs(os.path.join(root, "v%d" % ref), exist_ok=True)
             with open(os.path.join(root, "v%d" % ref, "meta.json"), "w", encoding="utf-8") as fh:
-                json.dump({"folds": [{"fold": 0, "curve": [{"step": 6, "mm": 6, "dice": dice}],
-                                      "curve_scans": curve_scans}]}, fh)
+                json.dump({"cfg": ref_cfg, "folds": [{"fold": 0, "curve": [{"step": 6, "mm": 6, "dice": dice}],
+                                                      "curve_scans": curve_scans}]}, fh)
             try:
                 train_fold(0, cfg, ref + 10, kill={"ref": ref, "step": 6, "margin": 0.01})
                 stop = ""
             except SystemExit as e:
                 stop = str(e)
             assert PROBE["killed"] == killed and PROBE["steps_run"] == steps, (ref, PROBE, stop)
-            assert ("KILLED" in stop) == bool(killed) and ("not like for like" in stop) == (ref == 63), stop
+            assert ("KILLED" in stop) == bool(killed) and ("not like for like" in stop) == (ref in (63, 64)), stop
+            assert ("another learning rate" in stop) == (ref == 64), stop
         m = {"cfg": {"patch": 96}, "structures": ["a", "b"]}
         check_pair(m, {"cfg": {"patch": 96}, "structures": ["a", "b"]}, 1, 2)
         for other in ({"cfg": {"patch": 64}, "structures": ["a", "b"]},
@@ -2668,6 +2709,17 @@ def selftest(a=None):
         deep_loss = loss_of(outs, torch.zeros(1, 16, 16, 16, dtype=torch.long, device=DEV), small)
         assert torch.isfinite(deep_loss).item(), "the deep-supervision loss is finite"
         print("space-to-depth net ok")
+        os.makedirs(os.path.join(root, "v9001"), exist_ok=True)
+        with open(os.path.join(root, "v9001", "meta.json"), "w", encoding="utf-8") as f:
+            json.dump({"structures": ["a", "c"]}, f)
+        try:
+            other_structures(9001, ["a", "b"], False)
+            raise AssertionError("a model trained on another structure list was read without being asked")
+        except SystemExit as e:
+            assert "1: the model's c is scored as b" in str(e), e
+        assert other_structures(9001, ["a", "b"], True) == [(1, "c", "b")], "allowed: the differing position named"
+        assert other_structures(9001, ["a", "c"], False) == [], "the same list reads as before"
+        print("other structure lists refused unless asked")
         print("segmenter selftest OK")
     finally:
         globals().update(was)
@@ -2715,6 +2767,9 @@ def main():
                    help="needs --tag on development: also read this version's net of the same fold, averaged "
                         "with the version's own. On the test split, only with --look (final_eval's second look)")
     q.add_argument("--look", type=int, help="test split with --with-version only: the second look final_eval opened")
+    q.add_argument("--other-structures", dest="other_structures", action="store_true",
+                   help="read a model trained on another structure list (each output scored by position); "
+                        "leave the differing structures out of any comparison")
     s = sub.add_parser("scan")
     s.add_argument("file")
     s.add_argument("--out")

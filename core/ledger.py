@@ -39,6 +39,13 @@ What each part is for:
 - **experiments** (`record experiment "<what was tried>" -s verdict=kept ...`) are the things that
   were tried and what happened, so the next session reads them before trying one again.
 
+- **telemetry** is what the machine was doing while the run ran: the card's memory and load, this process's
+  memory and CPU, the free RAM. It is read every `RAIDIOLOGY_LEDGER_SAMPLE_S` seconds (30 by default, 0 turns
+  it off): peaks are numbers, the readings are `sys.*` curves. `telemetry <kind> <name>` shows them.
+- **failures** keep the exception, its traceback and the command line it ran with, with secrets taken out.
+  `failures` lists them. A run that ends with `SystemExit(0)` is not a failure.
+- **epochs** (`r.epoch(i, **metrics)`) point each metric at x=i and time the epoch as `epoch_s`.
+
 `next` is the point of the whole thing: what to attack, from the record and not from a feeling.
 
 Usage: python core/ledger.py next
@@ -49,6 +56,8 @@ Usage: python core/ledger.py next
        python core/ledger.py history <kind> [name] [--key K]
        python core/ledger.py curve <kind> <name> [series]
        python core/ledger.py tried
+       python core/ledger.py failures [--since ISO] [--kind K]
+       python core/ledger.py telemetry <kind> <name>
        python core/ledger.py record <kind> <name> [-n key=value[:unit]] [-s key=value] [--note N]
                                     [--seconds S] [--at ISO] [--failed]
        python core/ledger.py time <kind> <name> -- <command ...>
@@ -56,6 +65,7 @@ Usage: python core/ledger.py next
        python core/ledger_selftest.py              (its promises, checked in a throwaway folder)
 """
 import argparse
+import ctypes
 import hashlib
 import json
 import math
@@ -68,6 +78,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 ROOT =os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -77,7 +88,9 @@ DIR = os.environ.get("RAIDIOLOGY_LEDGER", os.path.join(ROOT, "ledger"))
 # Open runs live outside the repository: they are this machine's state, not a record yet.
 OPEN = (os.path.join(DIR, ".open") if "RAIDIOLOGY_LEDGER" in os.environ
         else os.path.join(paths.WORK, "ledger_open"))
-DB = os.path.join(paths.WORK, "ledger.db")
+# A ledger pointed elsewhere (a probe, a selftest child) keeps its mirror beside it, never over this machine's.
+DB = (os.path.join(DIR, "ledger.db") if "RAIDIOLOGY_LEDGER" in os.environ
+      else os.path.join(paths.WORK, "ledger.db"))
 BUDGET_S = 600.0            # the target for any one run: ten minutes
 CARD_WAIT = "card_wait_s"   # the number a record carries for seconds spent waiting for the card
 LIMIT_S = 3600.0           # the hard ceiling: an hour is a defect to fix that session
@@ -111,6 +124,12 @@ CREATE TABLE IF NOT EXISTS points (
   run_id INTEGER, series TEXT, x REAL, y REAL
 );
 CREATE TABLE IF NOT EXISTS env (
+  run_id INTEGER, key TEXT, value TEXT
+);
+CREATE TABLE IF NOT EXISTS failures (
+  run_id INTEGER, type TEXT, message TEXT, traceback TEXT
+);
+CREATE TABLE IF NOT EXISTS invocation (
   run_id INTEGER, key TEXT, value TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_kind ON runs (kind, name, at);
@@ -194,6 +213,220 @@ def settings_id(settings):
     return hashlib.sha1(json.dumps(settings, sort_keys=True).encode("utf-8")).hexdigest()[:8]
 
 
+# What the machine was doing, and how a run was started, are read as the run goes; what is kept is only
+# what a later question needs. Each reader is a plain function returning {series name: value}. READERS
+# and MACHINE_READER hold them, so the selftest can put in fakes for nvidia-smi, psutil and CUDA.
+MB = 1024.0 * 1024.0
+SAMPLE_S = 30.0             # seconds between telemetry readings unless RAIDIOLOGY_LEDGER_SAMPLE_S says otherwise
+MAX_POINTS = 2000           # a longer curve is thinned at write, keeping its first and last point
+QUIET = 0x08000000 if os.name == "nt" else 0          # CREATE_NO_WINDOW: no console opens for nvidia-smi
+ENV_NAMES = ("CUDA_VISIBLE_DEVICES", "WINDOW_DEADLINE", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
+ENV_PREFIXES = ("RAIDIOLOGY_", "PYTORCH_")
+# Nothing secret is written down: `key=`, `token:` and the like keep their name and lose their value, and a
+# run of 32 or more base64 or hex characters is taken out whole.
+SECRET_WORD = re.compile(r"((?:key|token|secret|password|passwd|auth)\s*[=:]\s*)\S+", re.IGNORECASE)
+SECRET_NAME = re.compile(r"key|token|secret|password|passwd|auth", re.IGNORECASE)
+LONG_RUN = re.compile(r"[A-Za-z0-9+/]{32,}=*")
+RAMP = " .:-=+*#%@"         # the sparkline's shades, in plain ASCII so a Windows console can print them
+_PSUTIL = []                # psutil, looked for once: [] not looked for yet, [None] when not installed
+_MACHINE = None             # the machine this process ran on, read once: it does not change under a run
+
+
+def redact(text):
+    """Text as a record may keep it: secrets, and long hex or base64 runs, taken out."""
+    return LONG_RUN.sub("<redacted>", SECRET_WORD.sub(r"\1<redacted>", str(text)))
+
+
+def thin(points, keep=MAX_POINTS):
+    """A long curve cut to `keep` points by an even stride that keeps the first and the last point."""
+    n = len(points)
+    if n <= keep:
+        return points
+    return [points[round(i * (n - 1) / (keep - 1))] for i in range(keep)]
+
+
+def failure_info(exc_type, exc, tb):
+    """What a run that raised records about it, or None when it did not fail. A SystemExit with code 0
+    (or none) is a clean exit, not a failure."""
+    if exc_type is None or (issubclass(exc_type, SystemExit) and getattr(exc, "code", None) in (0, None)):
+        return None
+    lines = "".join(traceback.format_exception(exc_type, exc, tb)).rstrip().splitlines()[-40:]
+    return {"type": exc_type.__name__, "message": redact(exc)[:500],
+            "traceback": redact("\n".join(lines))[-6000:]}
+
+
+def invocation_info():
+    """How this process was started: its arguments, folder and interpreter, and the allowlisted settings in
+    its environment. A variable whose name says it is a secret is kept as <redacted>."""
+    variables = {}
+    for name, val in os.environ.items():
+        if name.startswith(ENV_PREFIXES) or name in ENV_NAMES:
+            variables[name] = "<redacted>" if SECRET_NAME.search(name) else redact(val)
+    return {"argv": [redact(a) for a in sys.argv], "cwd": os.getcwd(), "prefix": sys.prefix,
+            "pid": os.getpid(), "vars": variables}
+
+
+def machine_info():
+    """The card, CPUs and memory this process ran on. Read once per process, so nvidia-smi is not asked
+    again for every run."""
+    global _MACHINE
+    if _MACHINE is None:
+        try:
+            _MACHINE = dict(MACHINE_READER() or {})
+        except Exception:  # noqa: BLE001  a machine that cannot be read still gets its runs recorded
+            _MACHINE = {}
+    return dict(_MACHINE)
+
+
+def read_machine():
+    """The card's name, driver and memory, the CPU count and the RAM total, for machine_info()."""
+    gpu = driver = card_total = None
+    try:
+        query = ["--query-gpu=name,driver_version,memory.total", "--format=csv,noheader,nounits"]
+        gpu, driver, total = [p.strip() for p in _smi(query).splitlines()[0].split(",")]
+        card_total = float(total)
+    except Exception:  # noqa: BLE001  no card, or no nvidia-smi: the record simply has none
+        gpu = driver = card_total = None
+    try:
+        ram_total = round(memory_mb()[1], 1)
+    except Exception:  # noqa: BLE001
+        ram_total = None
+    return {"gpu": gpu, "driver": driver, "card_total_mb": card_total, "cpus": os.cpu_count(),
+            "ram_total_mb": ram_total}
+
+
+def invocation_rows(inv):
+    """An invocation as (key, value) rows: argv as JSON, each allowlisted variable as var.<NAME>."""
+    if not inv:
+        return []
+    rows = [("argv", json.dumps(inv.get("argv", []))), ("cwd", inv.get("cwd")),
+            ("prefix", inv.get("prefix")), ("pid", inv.get("pid"))]
+    rows += [("var." + k, v) for k, v in inv.get("vars", {}).items()]
+    return [(k, str(v)) for k, v in rows if v is not None]
+
+
+def _smi(query):
+    """nvidia-smi's output for one query. No window opens, and a hung driver cannot hang a run."""
+    done = subprocess.run(["nvidia-smi", *query], capture_output=True, text=True, timeout=10,
+                          creationflags=QUIET)
+    if done.returncode:
+        raise OSError("nvidia-smi exited %d" % done.returncode)
+    return done.stdout
+
+
+def _psutil():
+    """psutil when it is installed, else None. It is looked for once."""
+    if not _PSUTIL:
+        try:
+            import psutil  # noqa: PLC0415
+            _PSUTIL.append(psutil)
+        except ImportError:
+            _PSUTIL.append(None)
+    return _PSUTIL[0]
+
+
+def memory_mb():
+    """(free, total) MB of the machine's memory: psutil when it is there, else the OS's own reading."""
+    ps = _psutil()
+    if ps is not None:
+        vm = ps.virtual_memory()
+        return vm.available / MB, vm.total / MB
+    if os.name == "nt":
+        class Status(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + [
+                (n, ctypes.c_ulonglong) for n in ("ullTotalPhys", "ullAvailPhys", "ullTotalPageFile",
+                                                  "ullAvailPageFile", "ullTotalVirtual",
+                                                  "ullAvailVirtual", "ullAvailExtendedVirtual")]
+        st = Status()
+        st.dwLength = ctypes.sizeof(st)
+        if not ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(st)):
+            raise OSError("GlobalMemoryStatusEx failed")
+        return st.ullAvailPhys / MB, st.ullTotalPhys / MB
+    fields = {}
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        for line in f:
+            name, _, rest = line.partition(":")
+            fields[name] = float(rest.split()[0])
+    return fields["MemAvailable"] / 1024.0, fields["MemTotal"] / 1024.0
+
+
+def _win_rss_mb():
+    """This process's working set on Windows, from GetProcessMemoryInfo."""
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", ctypes.c_ulong), ("PageFaultCount", ctypes.c_ulong)] + [
+            (n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                                           "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                                           "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+    c = Counters()
+    c.cb = ctypes.sizeof(c)
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    if not ctypes.WinDLL("psapi").GetProcessMemoryInfo(kernel.GetCurrentProcess(), ctypes.byref(c), c.cb):
+        raise OSError("GetProcessMemoryInfo failed")
+    return c.WorkingSetSize / MB
+
+
+def read_card():
+    """The whole card's memory in use and its load, from nvidia-smi: one call per reading."""
+    used, util = [float(p) for p in _smi(["--query-gpu=memory.used,utilization.gpu",
+                                          "--format=csv,noheader,nounits"]).splitlines()[0].split(",")]
+    return {"sys.card_used_mb": used, "sys.card_util_pct": util}
+
+
+def read_process():
+    """This process's resident memory: psutil when it is there, else the OS's own reading."""
+    ps = _psutil()
+    if ps is not None:
+        return {"sys.rss_mb": ps.Process().memory_info().rss / MB}
+    if os.name == "nt":
+        return {"sys.rss_mb": _win_rss_mb()}
+    with open("/proc/self/status", encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("VmRSS:"):
+                return {"sys.rss_mb": int(line.split()[1]) / 1024.0}
+    return {}
+
+
+def read_ram():
+    return {"sys.ram_free_mb": memory_mb()[0]}
+
+
+def read_torch():
+    """CUDA's memory, read only when this process has already started CUDA: looking must never start it."""
+    torch = sys.modules.get("torch")
+    if torch is None or not torch.cuda.is_initialized():
+        return {}
+    return {"sys.torch_allocated_mb": torch.cuda.memory_allocated() / MB,
+            "sys.torch_reserved_mb": torch.cuda.memory_reserved() / MB,
+            "sys.torch_peak_memory_mb": torch.cuda.max_memory_allocated() / MB}
+
+
+READERS = {"card": read_card, "process": read_process, "ram": read_ram, "torch": read_torch}
+MACHINE_READER = read_machine
+
+
+def sample_readings():
+    """One reading of every telemetry series. A reader that fails loses only its own series."""
+    out = {}
+    for reader in READERS.values():
+        try:
+            for name, v in (reader() or {}).items():
+                if math.isfinite(float(v)):
+                    out[name] = float(v)
+        except Exception:  # noqa: BLE001  one reader that fails must not cost the others
+            pass
+    return out
+
+
+def sample_seconds():
+    """Seconds between telemetry readings: RAIDIOLOGY_LEDGER_SAMPLE_S, where 0 turns them off."""
+    try:
+        v = float(os.environ.get("RAIDIOLOGY_LEDGER_SAMPLE_S", SAMPLE_S))
+    except ValueError:
+        return SAMPLE_S
+    return v if math.isfinite(v) and v >= 0 else SAMPLE_S
+
+
 class Run:
     def __init__(self, kind, name, note=""):
         self.kind, self.name, self.note = kind, name, note
@@ -201,6 +434,21 @@ class Run:
         self.ok, self.t0, self.commit, self.dirty = 1, None, "", 0
         self._marker, self._born, self._closed, self._wait0 = None, None, False, 0.0
         self._lock, self._stop = threading.Lock(), threading.Event()
+        self._sampler, self._period, self._samples, self._prev, self._cpu0 = None, 0.0, 0, None, 0.0
+        self._peaks, self._invocation, self._machine, self._last_epoch = {}, None, None, None
+        self._items, self._items_what = 0.0, "items"
+
+    def items(self, n, what="items"):
+        """Add n training items (pictures, cubes, crops) to the count, so the run's speed can be read per item."""
+        try:
+            v = float(n)
+        except (TypeError, ValueError):
+            return self
+        if math.isfinite(v) and v > 0:
+            with self._lock:
+                self._items += v
+                self._items_what = str(what)
+        return self
 
     def number(self, key, value, unit=""):
         """Record one number. Called twice with the same key, the last one wins."""
@@ -242,6 +490,18 @@ class Run:
                 self.series.setdefault(str(series), []).append([x, y])
         return self
 
+    def epoch(self, i, **metrics):
+        """The end of epoch `i`: each metric is a point at x=i, and `epoch_s` is the wall seconds since the
+        previous epoch (or since the run began), so a slow epoch shows in the record as well as a bad one."""
+        now = time.time()
+        for name, v in metrics.items():
+            self.point(name, i, v)
+        start = self._last_epoch if self._last_epoch is not None else self.t0
+        if start is not None:
+            self.point("epoch_s", i, now - start)
+        self._last_epoch = now
+        return self
+
     def note_is(self, text):
         """Replace the note, for a caller that only learns it while the run is happening."""
         self.note = str(text)
@@ -258,7 +518,9 @@ class Run:
             rec = {"kind": self.kind, "name": self.name, "note": self.note, "commit": self.commit,
                    "dirty": self.dirty, "host": socket.gethostname(), "pid": os.getpid(),
                    "born": self._born, "t0": self.t0, "beat": time.time(),
-                   "numbers": self.numbers, "settings": self.settings, "series": self.series}
+                   "numbers": {**self.numbers, **self._telemetry_numbers(), **self._item_numbers()},
+                   "settings": self.settings,
+                   "series": self.series, "invocation": self._invocation, "machine": self._machine}
             try:
                 os.makedirs(OPEN, exist_ok=True)
                 with open(self._marker + ".tmp", "w", encoding="utf-8") as f:
@@ -271,28 +533,99 @@ class Run:
         while not self._stop.wait(max(BEAT_S, 0.05)):
             self._save_open()
 
+    def _telemetry_numbers(self):
+        """The sys.* numbers a run carries so far: the peaks of its readings, its CPU seconds and its sample
+        count. The caller holds the lock."""
+        out = {name: (v, "mb") for name, v in self._peaks.items()}
+        for series, name in (("sys.card_used_mb", "sys.card_used_peak_mb"), ("sys.rss_mb", "sys.rss_peak_mb")):
+            if self.series.get(series):
+                out[name] = (max(p[1] for p in self.series[series]), "mb")
+        out["sys.cpu_s"] = (time.process_time() - self._cpu0, "s")
+        if self._period > 0:
+            out["sys.samples"] = (float(self._samples), "count")
+        return out
+
+    def _item_numbers(self):
+        """The training item count and its speed per item, once the run has counted any. Its work time
+        leaves out the wait for the card. The caller holds the lock."""
+        if self._items <= 0:
+            return {}
+        work = max(time.time() - self.t0 - max(0.0, card_waited() - self._wait0), 1e-6)
+        return {"train.items": (self._items, self._items_what),
+                "train.items_per_s": (self._items / work, self._items_what + "/s")}
+
+    def _sample_once(self):
+        """One reading of every telemetry series, stamped with the seconds since the run began."""
+        now = time.time()
+        readings = sample_readings()
+        cpu = time.process_time()
+        if self._prev is not None:
+            readings["sys.cpu_pct"] = 100.0 * (cpu - self._prev[0]) / max(now - self._prev[1], 1e-6)
+        self._prev = (cpu, now)
+        with self._lock:
+            self._samples += 1
+            for name, v in readings.items():
+                if name.endswith("_peak_memory_mb"):
+                    self._peaks[name] = max(self._peaks.get(name, v), v)
+                else:
+                    self.series.setdefault(name, []).append([round(now - self.t0, 3), v])
+
+    def _take_reading(self):
+        try:
+            self._sample_once()
+        except Exception:  # noqa: BLE001  recording never fails a run
+            pass
+
+    def _sample_loop(self):
+        """Reads the machine every sample period until the run closes, then once more, so a run shorter than
+        one period still has its peaks."""
+        while True:
+            self._take_reading()
+            if self._stop.wait(self._period):
+                break
+        self._take_reading()
+
     def __enter__(self):
         sweep()
         self.t0 = time.time()
         self._wait0 = card_waited()
+        self._cpu0 = time.process_time()
         self.commit, self.dirty = _commit(), _dirty()
         self._born = _born(os.getpid())
+        try:
+            self._invocation, self._machine = invocation_info(), machine_info()
+        except Exception:  # noqa: BLE001  a run goes on without its invocation if that cannot be read
+            self._invocation, self._machine = None, None
+        self._period = sample_seconds()
         self._marker = os.path.join(OPEN, "%d-%d.json" % (os.getpid(), int(self.t0 * 1000)))
         self._save_open()
         # The beat comes from a thread, so a run that records nothing for an hour still says it is
         # alive, and a killed one is recorded with the time it actually ran.
         threading.Thread(target=self._heartbeat, name="ledger-heartbeat", daemon=True).start()
+        if self._period > 0:
+            self._sampler = threading.Thread(target=self._sample_loop, name="ledger-sampler", daemon=True)
+            self._sampler.start()
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        self.ok = 0 if exc_type else 1
         with self._lock:
-            self._closed = True
+            self._closed = True           # no heartbeat may write a marker from here on
         self._stop.set()
+        if self._sampler is not None:
+            self._sampler.join(timeout=20)    # its last reading lands before the record is written
         try:
-            write(self.kind, self.name, time.time() - self.t0, self.numbers, self.note, self.ok,
-                  settings=self.settings, series=self.series, commit=self.commit, dirty=self.dirty,
-                  card_wait=max(0.0, card_waited() - self._wait0))
+            failure = failure_info(exc_type, exc, tb)
+        except Exception:  # noqa: BLE001  a run that cannot read its own exception still says it failed
+            failure = {"type": getattr(exc_type, "__name__", "unknown"), "message": "", "traceback": ""}
+        self.ok = 0 if failure else 1
+        try:
+            with self._lock:
+                numbers = {**self.numbers, **self._telemetry_numbers(), **self._item_numbers()}
+                series = dict(self.series)
+            write(self.kind, self.name, time.time() - self.t0, numbers, self.note, self.ok,
+                  settings=self.settings, series=series, commit=self.commit, dirty=self.dirty,
+                  card_wait=max(0.0, card_waited() - self._wait0), failure=failure,
+                  invocation=self._invocation, machine=self._machine)
         except Exception as e:          # the run's own work must not fail on its record
             # The open marker stays, so the next ledger command still writes this run in, as failed.
             print("ledger: could not record %s/%s (%s); it will be swept in as failed"
@@ -365,11 +698,12 @@ def waited_note(rec):
 
 
 def write(kind, name, seconds, numbers=None, note="", ok=1, *, settings=None, series=None, at=None,
-          commit=None, dirty=None, ended="", card_wait=None):
+          commit=None, dirty=None, ended="", card_wait=None, failure=None, invocation=None, machine=None):
     """Append one run to ledger/<kind>.jsonl. Returns the record.
 
     card_wait is the seconds of `seconds` spent waiting for the card; left None, it is the wait this
-    process accrued since its last record, capped at `seconds`."""
+    process accrued since its last record, capped at `seconds`. failure, invocation and machine are
+    kept beside the numbers when given; a series longer than MAX_POINTS is thinned and said so."""
     global _MARK
     os.makedirs(DIR, exist_ok=True)
     now_wait = card_waited()
@@ -395,7 +729,11 @@ def write(kind, name, seconds, numbers=None, note="", ok=1, *, settings=None, se
         rec["settings"] = dict(settings)
         rec["settings_id"] = settings_id(rec["settings"])
     if series:
-        rec["series"] = {k: v for k, v in series.items() if v}
+        kept = {k: v for k, v in series.items() if v}
+        thinned = {k: len(v) for k, v in kept.items() if len(v) > MAX_POINTS}
+        rec["series"] = {k: thin(v) for k, v in kept.items()}
+        if thinned:
+            rec["thinned"] = thinned
     # A run written in by the sweep after it died is described by the sweeper's libraries, not its
     # own, so it carries none.
     ran_on = {} if ended else env()
@@ -403,6 +741,12 @@ def write(kind, name, seconds, numbers=None, note="", ok=1, *, settings=None, se
         rec["env"] = ran_on
     if ended:
         rec["ended"] = ended
+    if failure:
+        rec["failure"] = failure
+    if invocation:
+        rec["invocation"] = invocation
+    if machine:
+        rec["machine"] = machine
     with open(os.path.join(DIR, "%s.jsonl" % kind), "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, sort_keys=True) + "\n")
     work = seconds - wait if wait >= 1 else seconds
@@ -456,7 +800,8 @@ def sweep():
             rec["kind"], rec["name"], max(0.0, rec.get("beat", 0) - rec.get("t0", 0)), numbers,
             rec.get("note", ""), 0, settings=rec.get("settings"), series=rec.get("series"),
             at=time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(rec.get("beat") or time.time())),
-            commit=rec.get("commit", ""), dirty=rec.get("dirty", 0), ended=NO_RECORD))
+            commit=rec.get("commit", ""), dirty=rec.get("dirty", 0), ended=NO_RECORD,
+            invocation=rec.get("invocation"), machine=rec.get("machine")))
         try:
             os.remove(claimed)
         except OSError:
@@ -495,11 +840,20 @@ def value(rec, key):
 
 
 def database(rebuild=True):
-    """The SQLite mirror, rebuilt from the JSONL files so the files stay the source of truth."""
+    """The SQLite mirror, rebuilt from the JSONL files so the files stay the source of truth.
+
+    A rebuild writes a new file beside the mirror and swaps it in only when it is complete, so a reader never sees a
+    half-built mirror and a rebuild that is killed leaves the old one (2026-10-14: a rebuild cut short left
+    work/ledger.db empty, and records.db attached the empty copy)."""
     os.makedirs(os.path.dirname(DB), exist_ok=True)
-    if rebuild and os.path.exists(DB):
-        os.remove(DB)
-    con = sqlite3.connect(DB)
+    if not rebuild:
+        con = sqlite3.connect(DB)
+        con.executescript(SCHEMA)
+        return con
+    tmp = DB + ".tmp"
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    con = sqlite3.connect(tmp)
     con.executescript(SCHEMA)
     if rebuild:
         for r in records():
@@ -513,14 +867,31 @@ def database(rebuild=True):
             con.executemany("INSERT INTO numbers (run_id, key, value, unit) VALUES (?,?,?,?)",
                             [(rid, k, v["value"], v.get("unit", ""))
                              for k, v in r.get("numbers", {}).items() if value(r, k) is not None])
+            # A setting may be a per-fold dict (experiment rows, 2026-10-13): stored as its JSON text.
             con.executemany("INSERT INTO settings (run_id, key, value) VALUES (?,?,?)",
-                            [(rid, k, v) for k, v in settings_of(r).items()])
+                            [(rid, k, json.dumps(v, sort_keys=True) if isinstance(v, (dict, list)) else v)
+                             for k, v in settings_of(r).items()])
             con.executemany("INSERT INTO points (run_id, series, x, y) VALUES (?,?,?,?)",
                             [(rid, s, x, y) for s, pts in r.get("series", {}).items() for x, y in pts])
             con.executemany("INSERT INTO env (run_id, key, value) VALUES (?,?,?)",
                             [(rid, k, v) for k, v in r.get("env", {}).items()])
+            if r.get("failure"):
+                f = r["failure"]
+                con.execute("INSERT INTO failures (run_id, type, message, traceback) VALUES (?,?,?,?)",
+                            (rid, f.get("type", ""), f.get("message", ""), f.get("traceback", "")))
+            con.executemany("INSERT INTO invocation (run_id, key, value) VALUES (?,?,?)",
+                            [(rid, k, v) for k, v in invocation_rows(r.get("invocation"))])
         con.commit()
-    return con
+    con.close()
+    for attempt in range(40):          # Windows refuses the swap while another process has the mirror open
+        try:
+            os.replace(tmp, DB)
+            break
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.5)
+    return sqlite3.connect(DB)
 
 
 def direction(key, unit=""):
@@ -792,6 +1163,66 @@ def tried():
                                                r.get("note", "")))
 
 
+def spark(values, width=40):
+    """A coarse text picture of a series: each column is the mean of its share of the points, shaded from
+    the lowest value to the highest."""
+    if not values:
+        return ""
+    n = len(values)
+    if n > width:
+        cols = []
+        for i in range(width):
+            a, b = i * n // width, (i + 1) * n // width
+            cols.append(sum(values[a:b]) / (b - a))
+        values = cols
+    lo, hi = min(values), max(values)
+    if hi - lo < 1e-12:
+        return "=" * len(values)
+    top = len(RAMP) - 1
+    return "".join(RAMP[int((v - lo) / (hi - lo) * top + 0.5)] for v in values)
+
+
+def has_telemetry(rec):
+    return any(k.startswith("sys.") for k in list(rec.get("series", {})) + list(rec.get("numbers", {})))
+
+
+def failures(since=None, kind=None):
+    """Every run that failed, oldest first: its kind, name, exception and message. `since` is an ISO time."""
+    sweep()
+    rows = [r for r in records(kind) if (not r.get("ok", 1) or r.get("failure"))
+            and (not since or r["at"] >= since)]
+    if not rows:
+        print("no failed run%s" % (" since %s" % since if since else ""))
+        return
+    for r in rows:
+        f = r.get("failure") or {}
+        what = f.get("type") or r.get("ended") or "FAILED"
+        message = (f.get("message") or r.get("note", "")).replace("\n", " ")[:100]
+        print("%s  %-11s %-30s %-22s %s" % (r["at"], r["kind"], r["name"][:30], what[:22], message))
+    print("\n%d failed run(s)" % len(rows))
+
+
+def telemetry(kind, name):
+    """One run's machine readings: its peaks, and a coarse picture of each sys.* series."""
+    sweep()
+    found = [r for r in records(kind) if name.lower() in r["name"].lower() and has_telemetry(r)]
+    if not found:
+        print("no telemetry recorded for %r of kind %r" % (name, kind))
+        return
+    last = found[-1]
+    print("%s / %s, %s" % (last["kind"], last["name"], last["at"]))
+    for k in sorted(last.get("numbers", {})):
+        if k.startswith("sys.") and value(last, k) is not None:
+            print("  %-26s %.4g %s" % (k, value(last, k), last["numbers"][k].get("unit", "")))
+    for s, pts in sorted(last.get("series", {}).items()):
+        if s.startswith("sys."):
+            ys = [y for _, y in pts]
+            cut = last.get("thinned", {}).get(s)
+            print("  %-26s %6d points  min %-9.4g max %-9.4g last %-9.4g |%s|%s"
+                  % (s, len(ys), min(ys), max(ys), ys[-1], spark(ys),
+                     "  (thinned from %d)" % cut if cut else ""))
+
+
 def record(a):
     numbers, settings = {}, {}
     for item in a.number or []:
@@ -838,6 +1269,9 @@ def main():
     w.add_argument("--failed", action="store_true")
     t = sub.add_parser("time"); t.add_argument("kind"); t.add_argument("name")
     t.add_argument("command", nargs=argparse.REMAINDER)
+    fl = sub.add_parser("failures"); fl.add_argument("--since", help="only failures at or after this ISO time")
+    fl.add_argument("--kind")
+    tl = sub.add_parser("telemetry"); tl.add_argument("kind"); tl.add_argument("name")
     q = sub.add_parser("query"); q.add_argument("sql")
     a = ap.parse_args()
     if a.cmd == "next":
@@ -858,6 +1292,10 @@ def main():
         curve(a.kind, a.name, a.series)
     elif a.cmd == "record":
         record(a)
+    elif a.cmd == "failures":
+        failures(a.since, a.kind)
+    elif a.cmd == "telemetry":
+        telemetry(a.kind, a.name)
     elif a.cmd == "time":
         timed(a.kind, a.name, a.command)
     else:

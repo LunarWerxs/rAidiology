@@ -9,7 +9,7 @@
 .ctdemo .ctdemo__outline.is-active { fill: var(--line-dark); stroke-width: 2.25; }
 
 /* Quiet pills over the picture's dark corners: the slice count top right, the named part bottom left. */
-.ctdemo .ctdemo__count, .ctdemo .ctdemo__cap { position: absolute; z-index: 1; margin: 0; padding: 2px 9px; border-radius: 999px; background: rgba(5, 9, 14, 0.74); box-shadow: inset 0 0 0 1px var(--line-dark-ring, rgba(255, 255, 255, 0.16)); color: var(--on-dark, #e9eef4); font-size: 0.875rem; font-weight: 600; line-height: 1.5; pointer-events: none; -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+.ctdemo .ctdemo__count, .ctdemo .ctdemo__cap { position: absolute; z-index: 1; margin: 0; padding: 2px 9px; border-radius: 999px; background: var(--chip-bg-74); box-shadow: inset 0 0 0 1px var(--line-dark-ring, rgba(255, 255, 255, 0.16)); color: var(--on-dark, #e9eef4); font-size: 0.875rem; font-weight: 600; line-height: 1.5; pointer-events: none; -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
 .ctdemo .ctdemo__count { inset-block-start: 8px; inset-inline-end: 8px; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
 .ctdemo .ctdemo__cap { inset-block-end: 8px; inset-inline-start: 8px; display: flex; align-items: flex-start; gap: 6px; max-width: calc(100% - 16px); padding-inline-start: 8px; border-radius: 11px; transition: opacity 0.15s; }
 .ctdemo .ctdemo__cap::before { content: ""; flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--dot, currentColor); }
@@ -19,7 +19,7 @@
 .ctdemo .ctdemo__bar { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
 .ctdemo .ctdemo__i { display: block; width: 20px; height: 20px; fill: currentColor; }
 .ctdemo .ctdemo__i--line { fill: none; stroke: currentColor; stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
-.ctdemo .ctdemo__play { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-inline-end: 8px; padding: 0; border: 0; border-radius: 50%; background: var(--primary, #1660c4); color: var(--on-primary, #fff); box-shadow: 0 1px 3px rgba(15, 27, 42, 0.22); cursor: pointer; transition: background-color 0.15s; }
+.ctdemo .ctdemo__play { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-inline-end: 8px; padding: 0; border: 0; border-radius: 50%; background: var(--primary, #1660c4); color: var(--on-primary, #fff); box-shadow: var(--shadow-play); cursor: pointer; transition: background-color 0.15s; }
 .ctdemo .ctdemo__play:hover { background: var(--primary-dark, #0f4c9e); }
 .ctdemo .ctdemo__play .ctdemo__i { width: 18px; height: 18px; }
 .ctdemo .ctdemo__play[aria-pressed="true"] .ctdemo__i--play, .ctdemo .ctdemo__play:not([aria-pressed="true"]) .ctdemo__i--pause { display: none; }
@@ -27,11 +27,16 @@
 .ctdemo .ctdemo__step:hover { background: var(--primary-soft-hover, #d9e7fa); }
 .ctdemo .ctdemo__play:focus-visible, .ctdemo .ctdemo__step:focus-visible, .ctdemo .ctdemo__link:focus-visible { outline: 2px solid var(--primary, #1660c4); outline-offset: 2px; }
 
+/* A visible name for the three icon controls, so none relies on its icon alone. */
+.ctdemo .ctdemo__hint { margin: 2px 0 0; color: var(--muted, #4a5a6d); font-size: 0.875rem; line-height: 1.4; text-align: center; }
+.ctdemo.is-loading .ctdemo__hint { visibility: hidden; }
+.ctdemo.is-failed .ctdemo__hint { display: none; }
+
 /* The slider fills up to its thumb: --p (0 to 1) is set by ctdemo.js on every slice change. */
 .ctdemo .ctdemo__range { --p: 0.5; --thumb: 20px; flex: 1 1 auto; min-width: 0; height: 44px; margin: 0 4px; padding: 0; background: transparent; cursor: pointer; -webkit-appearance: none; appearance: none; touch-action: pan-y; }
 .ctdemo .ctdemo__range:focus-visible { outline: 2px solid var(--primary, #1660c4); outline-offset: 2px; border-radius: 8px; }
-.ctdemo .ctdemo__range::-webkit-slider-runnable-track { height: 9px; border-radius: 5px; background: linear-gradient(var(--primary, #1660c4), var(--primary, #1660c4)) 0 0 / calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--p)) 100% no-repeat, var(--ctdemo-track, #7b8a9e); }
-.ctdemo .ctdemo__range::-moz-range-track { height: 9px; border-radius: 5px; background: var(--ctdemo-track, #7b8a9e); }
+.ctdemo .ctdemo__range::-webkit-slider-runnable-track { height: 9px; border-radius: 5px; background: linear-gradient(var(--primary, #1660c4), var(--primary, #1660c4)) 0 0 / calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--p)) 100% no-repeat, var(--ctdemo-track); }
+.ctdemo .ctdemo__range::-moz-range-track { height: 9px; border-radius: 5px; background: var(--ctdemo-track); }
 .ctdemo .ctdemo__range::-moz-range-progress { height: 9px; border-radius: 5px; background: var(--primary, #1660c4); }
 .ctdemo .ctdemo__range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: var(--thumb); height: var(--thumb); margin-top: calc((9px - var(--thumb)) / 2); border-radius: 50%; background: var(--primary, #1660c4); border: 3px solid var(--card, #fff); box-shadow: var(--shadow-thumb); }
 .ctdemo .ctdemo__range::-moz-range-thumb { box-sizing: border-box; width: var(--thumb); height: var(--thumb); border-radius: 50%; background: var(--primary, #1660c4); border: 3px solid var(--card, #fff); box-shadow: var(--shadow-thumb); }
@@ -41,6 +46,7 @@
 @media (pointer: coarse) {
   .ctdemo .ctdemo__play, .ctdemo .ctdemo__step { width: 48px; height: 48px; }
   .ctdemo .ctdemo__range { height: 48px; }
+  .ctdemo .ctdemo__link { min-height: 48px; max-height: 48px; }
 }
 
 /* The way into the viewer: a modest outlined pill, as wide as its words, then the credit in fine print. */

@@ -23,6 +23,9 @@ The scans (`scans()`), (uid, patient, folder) of each complete download except:
     dropped, merged or duplicated; correction.csv) while the download is NLST's original, so a mark's slice
     number does not refer to the slices we hold. They are left out (the original's uid appears in no mark);
   - slices thicker than 2.5 mm (LUNA16's rule); 28 of the 501 are 3.2 mm.
+  - the 3 scans that are LIDC-IDRI scans under another series uid (SAME_AS_LIDC; LIDC-IDRI-0407, -0506 and
+    -0678, in LUNA16's subsets 3, 9 and 4): training on one trains on a scan its fold holds out. `check`
+    matches every used scan's prepared box against every LIDC box, since a uid test cannot see them.
 
 Coordinates. The documentation (page 12, annotations table) says only "location_x/y/z: declared position in
 x/y/z in voxel": it does not say whether counting starts at 0 or 1, whether z runs with the slice's
@@ -101,6 +104,16 @@ MATCH_FACTOR = 1.5          # a mark joins a lesion within this many radii (the 
 MATCH_MIN_RADIUS_MM = 2.0
 MIN_SUSPICION = 5.0         # the cancer patient's most suspicious nodule is malignant from this mean
 MIN_DENSE = 0.90
+# NLST501 scans that are LIDC-IDRI scans under another series UID: the same pixels. Training on one trains on a scan
+# LUNA16's folds hold out. Found 2026-10-12 by matching every prepared 1 mm lung box against every other (16-cell
+# thumbnails; a box shifted 3 voxels with noise added still reads 0.967 against itself, the median box's best other
+# box 0.885); the UID test in check() cannot see them. _select leaves them out; check() re-derives them from the boxes.
+SAME_AS_LIDC = {
+    "1.3.6.1.4.1.14519.5.2.1.7009.9004.138475685444403243712417929667": "1.3.6.1.4.1.14519.5.2.1.6279.6001.269075535958871753309238331179",  # LIDC-IDRI-0407, r 1.0000
+    "1.3.6.1.4.1.14519.5.2.1.7009.9004.234374146350201268722740489446": "1.3.6.1.4.1.14519.5.2.1.6279.6001.291156498203266896953765649282",  # LIDC-IDRI-0506, r 1.0000
+    "1.3.6.1.4.1.14519.5.2.1.7009.9004.249083985378685147210621730182": "1.3.6.1.4.1.14519.5.2.1.6279.6001.202643836890896697853521610450",  # LIDC-IDRI-0678, r 0.9999
+}
+SAME_AT = 0.98
 DENSE_HU = -600.0
 # How the voxel marks count (see the docstring; the documentation does not say, `check` tests all 16).
 # Measured 2026-10-03 (the documentation states none): x the column, y the row, both counted from 1, z the slice
@@ -132,6 +145,8 @@ def _select():
             out["corrected series (marks refer to a corrected copy)"] += 1
         elif uid not in series.index:
             out["not in series.csv"] += 1
+        elif uid in SAME_AS_LIDC:
+            out["the same scan as a LIDC-IDRI one (SAME_AS_LIDC)"] += 1
         elif not series.at[uid, "reconthickness"] <= MAX_THICKNESS_MM:      # also when missing
             out["thicker than %.1f mm" % MAX_THICKNESS_MM] += 1
         else:
@@ -463,6 +478,38 @@ def _which_convention(sample=40):
     return sorted(res, key=lambda r: -r[0])
 
 
+def thumb_of(vol):
+    """A 1 mm lung box (lung_prepare's uint8 volume) as a unit vector: every 4th voxel, area-resized to
+    16 x 16 x 16, centred. Two boxes of one scan read 0.9999 or more against each other."""
+    import cv2
+    v = np.asarray(vol[::4, ::4, ::4], dtype=np.float32)
+    z = np.stack([cv2.resize(sl, (16, 16), interpolation=cv2.INTER_AREA) for sl in v])
+    t = cv2.resize(z.reshape(z.shape[0], 256), (256, 16), interpolation=cv2.INTER_AREA).ravel()
+    t -= t.mean()
+    return t / (np.linalg.norm(t) or 1.0)
+
+
+def box_thumb(uid):
+    return thumb_of(np.load(lp.paths_for(lp.out_dir(), uid)[0], mmap_mode="r"))
+
+
+def lidc_ref():
+    """(uids, thumbs) of every prepared LIDC-IDRI box (LUNA16's scans among them)."""
+    import lidc
+    uids = [u for u in sorted(set(lp.luna16_subsets()) | set(lidc.series_records())) if boxed(u)]
+    return uids, (np.stack([box_thumb(u) for u in uids]) if uids else np.zeros((0, 4096), np.float32))
+
+
+def same_scans(nlst_uids, ref=None, at=SAME_AT):
+    """[(nlst uid, lidc uid, r)] for every prepared NLST box at `at` or above against a LIDC box of `ref`
+    (lidc_ref() when None)."""
+    lidc_uids, b = ref if ref is not None else lidc_ref()
+    if not nlst_uids or not lidc_uids:
+        return []
+    c = np.stack([box_thumb(u) for u in nlst_uids]) @ b.T
+    return [(nlst_uids[i], lidc_uids[j], round(float(c[i, j]), 4)) for i, j in np.argwhere(c >= at)]
+
+
 def check():
     import lidc
     keep, left_out = _select()
@@ -474,6 +521,11 @@ def check():
     both = set(uids) & (set(lp.luna16_subsets()) | set(lidc.series_records()))
     assert not both, "an NLST series is a LUNA16 or LIDC one: %s" % sorted(both)[:3]
     print("no NLST series is a LUNA16 or LIDC series")
+    ref = lidc_ref()
+    pairs = same_scans([u for u in uids if boxed(u)], ref)
+    assert not pairs, "used NLST scans are LIDC scans by their pixels (add them to SAME_AS_LIDC): %s" % pairs[:3]
+    print("no used NLST scan is a LIDC scan by its pixels (%d boxes against %d, at %.2f)"
+          % (sum(boxed(u) for u in uids), len(ref[0]), SAME_AT))
 
     les = lesions()
     ann, exc = build(uids)

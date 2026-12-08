@@ -127,14 +127,26 @@ def train_step(net, opt, loss_fn, x, which, y, mean, sd, g, keep):
     return loss.detach()
 
 
-def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, enc_path, settings, partial=None, fingerprint=None):
+def record_point(led, series, x, y):
+    """One curve point to the run's ledger row (`led` may be None). Recording never fails a run: a point that cannot
+    be written is dropped, the training goes on."""
+    if led is None:
+        return
+    try:
+        led.point(series, x, y)
+    except Exception:
+        pass
+
+
+def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, enc_path, settings, partial=None, fingerprint=None,
+               led=None):
     """Fine-tunes one fold's net from the encoder at enc_path on the development units outside `fold`, keeps the epoch with
     the best early-stop AUROC (the last epoch without an early-stop slice), and scores the fold's pictures with every token.
     Returns (net, info, rows, scores).
 
     With `partial` and `fingerprint` the fold is checkpointed after every epoch and, when core.ckpt.Every is due, after every
     batch; a partial with the same fingerprint is continued from (detector.train_fold's way, the epoch's batches drawn again
-    from its start state and the trained ones skipped)."""
+    from its start state and the trained ones skipped). `led` (the run's ledger, optional) gets the fold's curve points."""
     dev, r = xd.DEV, recipe(settings)
     if dev.type == "cuda":
         torch.cuda.empty_cache()
@@ -208,7 +220,13 @@ def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, enc_pat
             mae.set_lr(opt, base * mae.lr_factor((ep - 1) * steps + n_done - 1, n_steps, warm))
             x, which, y, _m, _s = xd.feed(pix, df, rows, mean, sd, n_datasets)
             loss = train_step(net, opt, loss_fn, x, which, y, mean, sd, g_dev, r["keep"])
-            total += float(loss) * len(rows)
+            if led is not None:
+                led.items(len(rows), "pictures")
+            step_loss = float(loss)
+            total += step_loss * len(rows)
+            gstep = (ep - 1) * steps + n_done
+            if gstep % 50 == 0:
+                record_point(led, "train.loss@step", gstep, step_loss)
             pace.rest(time.time() - began)       # core/polite.py: half the card while somebody is at it
             if every:
                 want_stop = stop is not None and stop == (ep, n_done)
@@ -217,8 +235,12 @@ def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, enc_pat
                     if want_stop:
                         raise xd.SelfTestStop("stopped after batch %d of epoch %d" % (n_done, ep))
         took.append(time.time() - t0)
+        record_point(led, "epoch_s", ep, took[-1])
+        record_point(led, "train.loss", ep, total / max(len(tr), 1))
+        record_point(led, "lr", ep, base * mae.lr_factor(ep * steps - 1, n_steps, warm))    # the schedule's value at the epoch's last step
         if len(val):
             v = xd.auroc(xd.predict_rows(net, pix, df, val, mean, sd, n_datasets, batch), df.truth.values[val])
+            record_point(led, "val.auroc", ep, v)
             print("  epoch %2d  loss %.4f  val auroc %.4f  %.0f s" % (ep, total / max(len(tr), 1), v, took[-1]), flush=True)
             if not np.isnan(v) and (best_state is None or v > best + 1e-4):
                 best, best_epoch = v, ep
@@ -309,7 +331,7 @@ def train(version, epochs, batch, folds, settings=None):
         with ledger.run("detector", "vit train fold %d v%d" % (k, version)) as led:
             led.settings_from({"epochs": epochs, "batch": batch, "recipe": r, **({"settings": settings} if settings else {})})
             net, info, rows, scores = train_fold(pix, df, dev_rows, k, epochs, batch, seed, n_datasets, enc_path,
-                                                 settings, partial, fp)
+                                                 settings, partial, fp, led=led)
             oof.iloc[rows] = scores
             xd.save_fold(path, {"state": net.state_dict(), "recipe": r, "info": info, "fingerprint": fp, "arch": ARCH}, partial)
             led.number("val_auroc", info["val_auroc"]).number("epochs", info["epochs"], "count")

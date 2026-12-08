@@ -21,11 +21,15 @@ GPU when there is room for it, and every batch is an index into that tensor: no 
 processes, no host-to-device copy per batch. Augmentation runs on the GPU as one batched affine warp.
 On an RTX 4070 Ti that is about 25 to 60 seconds an epoch on roughly 13,000 development images, so a
 fold stops after 10 to 20 epochs in two to eight minutes, and five folds fit the budget. Every fold's
-wall time goes into the ledger (core/ledger.py), so the next pass can see what to attack.
+wall time goes into the ledger (core/ledger.py), so the next pass can see what to attack. Every fold also
+writes fold<k>.curve.json beside its checkpoint: the early-stop slice's AUROC at the end of every epoch,
+the curve that --kill-ref judges a later version against (the one-hour rule, below, and "The one-hour
+probe" in docs/efficiency/README.md in the CrAInium).
 torch.compile is deliberately not used: it needs Triton, which is not reliably present on Windows,
 and a build that only works on one machine is worse than a slower one that always works.
 
 Usage: python detector.py train [--version 1] [--epochs 25] [--batch 64] [--set key=<json> ...]
+       python detector.py train --kill-ref V --kill-step E [--kill-margin M]   (E is an epoch)
        python detector.py bench [--batch 64] [--set key=<json> ...]
        python detector.py predict <dev|test> [--version 1]
        python detector.py boxes [--size 384]
@@ -55,6 +59,7 @@ from core import card, ckpt, ledger, polite  # noqa: E402
 from core import paths, sets  # noqa: E402
 import boxes  # noqa: E402
 import datasets  # noqa: E402
+import pediurf  # noqa: E402
 import preds  # noqa: E402
 import prepare  # noqa: E402
 import pseudo  # noqa: E402
@@ -104,7 +109,7 @@ def sha256(path):
 
 
 class Net(nn.Module):
-    def __init__(self, widths, dropout, stem_stride, n_datasets, loc=False):
+    def __init__(self, widths, dropout, stem_stride, n_datasets, loc=False, twin=False):
         super().__init__()
         stages, c_in = [], 1
         for i, c in enumerate(widths):
@@ -119,6 +124,28 @@ class Net(nn.Module):
         self.head = nn.Linear(c_in + n_datasets, 1)
         # the box head (idea 125) exists only in a run that asks for it, so a run without one has the same weights as before
         self.loc = nn.Conv2d(widths[2], 1, 1) if loc else None
+        # the twin-view heads (idea 158) exist only in a run with twin_weight, so a run without one has the same weights as before
+        self.twin_proj = self.twin_pred = None
+        if twin:
+            self.twin_proj = nn.Sequential(nn.Linear(c_in, c_in, bias=False), nn.BatchNorm1d(c_in), nn.ReLU(),
+                                           nn.Linear(c_in, c_in))
+            self.twin_pred = nn.Sequential(nn.Linear(c_in, c_in, bias=False), nn.BatchNorm1d(c_in), nn.ReLU(),
+                                           nn.Linear(c_in, c_in))
+
+    def features(self, x):
+        """The trunk's pooled feature vector of each picture (no head, no dropout)."""
+        return self.trunk(x).mean(dim=(2, 3))
+
+    def twin_loss(self, xa, xb):
+        """SimSiam's agreement loss between two views of the same arms (idea 158): each view's predictor is
+        pulled toward the other view's projection, which is detached on that side, so the trunk is asked only
+        for agreement. SimSiam, not a plain cosine, because it needs no negatives and the stop-gradient keeps
+        the features from collapsing to one vector; the fracture logit is not used, since PediURF has no labels.
+        Returns the negative cosine, averaged over both sides."""
+        za, zb = self.twin_proj(self.features(xa)), self.twin_proj(self.features(xb))
+        pa, pb = self.twin_pred(za), self.twin_pred(zb)
+        return -0.5 * (F.cosine_similarity(pa, zb.detach(), dim=1).mean()
+                       + F.cosine_similarity(pb, za.detach(), dim=1).mean())
 
     def forward(self, x, which, loc=False):
         """The picture's logit; with `loc` also the box head's cell logits on the stride-16 map (the
@@ -290,6 +317,10 @@ SETTINGS = {
                 "(datasets.NAMES, the default); a collection on trial adds its pictures to every fold",
     "fixed_batch": "every batch one size (the last part-batch dropped in training, padded in predicting), "
                    "so cuDNN tunes once a process, not 16 to 25 s again for each fold's odd remainder",
+    "pad_last": "every training batch the standing size: a fold's odd last part-batch is filled with repeats of "
+                "its own rows, which carry no loss (the loss is the mean over the real rows) and never drop a row, "
+                "so cuDNN's tuning from the first fold serves every fold (idea 162); scoring is unchanged. "
+                "Not with fixed_batch or loc_weight; false (none) is version 1's",
     "sizes": "progressive resolution, [[share of epochs, pixels], ...], shrunk on the card",
     "layout": "channels_last (version 1) or plain",
     "compile": "torch.compile, which needs triton-windows (../_tools/venv-next)",
@@ -316,6 +347,10 @@ SETTINGS = {
     "pseudo_soft": "with pseudo_csv: the teacher's probability is the BCE target, not 0 or 1 (false)",
     "strong_aug": "with pseudo_csv: a stronger augmentation (STRONG: a wider crop, scale and turn, twice the "
                   "brightness and contrast jitter, a gamma change) on the pseudo-labelled pictures only",
+    "twin_weight": "the weight of a SimSiam agreement loss between the two views (front, side) of PediURF "
+                   "arms (pediurf.py), drawn each step, one pair per picture of the batch, added to the "
+                   "picture's loss (idea 158). PediURF's rows never enter a fold, early stopping or any score; "
+                   "absent (none) is version 1's, with no projection or predictor at all. Not with sizes or canvas",
 }
 # The stronger augmentation of the pseudo-labelled pictures (strong_aug): augment's own plan, with a wider
 # crop and turn and a gamma change. Read only by augment_mixed, so no other picture is drawn from it.
@@ -356,11 +391,14 @@ def init_file(settings):
     return {"path": p, "size": os.path.getsize(p), "mtime": int(os.path.getmtime(p))}
 
 
-def batches(idx, size, generator=None, drop_last=False):
+def batches(idx, size, generator=None, drop_last=False, pad=False):
+    """The epoch's batches of `size` rows. `pad` (pad_last, idea 162) fills a short last batch to `size` with
+    repeats of its own rows; the caller takes the loss over the real rows only (train_step's keep)."""
     order = idx if generator is None else idx[torch.randperm(len(idx), generator=generator).numpy()]
     end = len(order) - (len(order) % size if drop_last else 0)
     for a in range(0, end, size):
-        yield order[a:a + size]
+        part = order[a:a + size]
+        yield np.resize(part, size) if pad and len(part) < size else part
 
 
 def size_at(sizes, epoch, epochs, full):
@@ -517,8 +555,37 @@ def loc_weight_of(opts):
     return float((opts or {}).get("loc_weight") or 0.0)
 
 
+def twin_weight_of(opts):
+    """The twin-view agreement loss's weight in a run's settings (SETTINGS); 0 is none (idea 158)."""
+    return float((opts or {}).get("twin_weight") or 0.0)
+
+
+def twin_of(net, opts, size, mean, sd, seed):
+    """A fold's twin-view draw (idea 158): PediURF's picture cache at the trained size, its own generator,
+    and the fold's normalisation; None without twin_weight. PediURF's rows are never in a fold's dataframe."""
+    if not twin_weight_of(opts):
+        return None
+    arr, _cases = pediurf.load(size=size)
+    return {"net": net, "weight": twin_weight_of(opts), "arr": arr, "rng": np.random.default_rng(seed + 7),
+            "mean": mean, "sd": sd}
+
+
+def twin_views(twin, n):
+    """This step's n PediURF pairs on the card, normalised as the trained pictures are: (front, side)."""
+    a, b = pediurf.draw(twin["arr"], n, twin["rng"])
+    return [(torch.as_tensor(v, device=DEV) - twin["mean"]) / twin["sd"] for v in (a, b)]
+
+
+def kept_loss(loss_fn, logit, y, keep):
+    """The BCE mean over the first `keep` rows of a padded batch (pad_last): the value the unpadded batch gives,
+    since the padding rows carry no loss."""
+    per = F.binary_cross_entropy_with_logits(logit.float(), y.float(), pos_weight=loss_fn.pos_weight, reduction="none")
+    return per[:keep].mean()
+
+
 def make_net(n_datasets, opts):
-    net = Net(CFG["widths"], CFG["dropout"], CFG["stem_stride"], n_datasets, loc=loc_weight_of(opts) > 0).to(DEV)
+    net = Net(CFG["widths"], CFG["dropout"], CFG["stem_stride"], n_datasets, loc=loc_weight_of(opts) > 0,
+              twin=twin_weight_of(opts) > 0).to(DEV)
     if opts.get("layout", "channels_last") == "channels_last":
         net = net.to(memory_format=torch.channels_last)
     return net
@@ -554,7 +621,8 @@ def cells_of(loc, rows):
     return loc[0][r].float(), loc[1][r].float()
 
 
-def train_step(forward, opt, loss_fn, x, which, y, mean, sd, g, opts, px=None, loc=None, strong=None):
+def train_step(forward, opt, loss_fn, x, which, y, mean, sd, g, opts, px=None, loc=None, strong=None, keep=None,
+               twin=None):
     """One step of training exactly as a fold runs it, from a batch of pixels in [0, 1] to updated
     weights; `bench` times this same function, so a measured setting is the setting trained. `px`
     shrinks the batch on the card first (progressive resolution). `loc` is the batch's box target
@@ -569,12 +637,16 @@ def train_step(forward, opt, loss_fn, x, which, y, mean, sd, g, opts, px=None, l
     x = (x - mean) / sd
     if opts.get("layout", "channels_last") == "channels_last":
         x = x.to(memory_format=torch.channels_last)
+    views = twin_views(twin, len(y)) if twin is not None else None
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=(DEV.type == "cuda")):
         if loc is None:
-            loss = loss_fn(forward(x, which), y)
+            logit = forward(x, which)
+            loss = loss_fn(logit, y) if keep is None else kept_loss(loss_fn, logit, y, keep)
         else:
             logit, cell_logits = forward(x, which, loc=True)
             loss = loss_fn(logit, y) + loc_weight_of(opts) * cell_loss(cell_logits, cells, loc[1])
+        if views is not None:
+            loss = loss + twin["weight"] * twin["net"].twin_loss(*views)
     opt.zero_grad(set_to_none=True)
     loss.backward()
     opt.step()
@@ -582,7 +654,8 @@ def train_step(forward, opt, loss_fn, x, which, y, mean, sd, g, opts, px=None, l
 
 
 def run_epoch_queued(forward, opt, sched, loss_fn, pix, stack_rows, which_all, truth_all, parts, mean, sd,
-                     g_dev, opts, px, sync_every, pace, skip=0, total0=0.0, after=None, loc=None, strong_all=None):
+                     g_dev, opts, px, sync_every, pace, skip=0, total0=0.0, after=None, loc=None, strong_all=None,
+                     twin=None, tail=0):
     """One epoch of `train_fold`'s loop without a copy from the host per step: the epoch's batches
     (`parts`, drawn by `batches` exactly as the plain loop draws them) go to the card once, and the
     loop waits for the card every `sync_every` steps, resting (core/polite.py) per block. The loss
@@ -603,11 +676,12 @@ def run_epoch_queued(forward, opt, sched, loss_fn, pix, stack_rows, which_all, t
         n = len(rows)
         x = pix[stack_rows[on_pix[at:at + n]]].to(DEV, non_blocking=True).float().div_(255.0).unsqueeze(1)
         which, y = which_all[on_dev[at:at + n]], truth_all[on_dev[at:at + n]]
+        keep = tail if tail and i == len(parts) else None      # pad_last: the epoch's padded last batch
         loss = train_step(forward, opt, loss_fn, x, which, y, mean, sd, g_dev, opts, px,
-                          cells_of(loc, on_dev[at:at + n]), strong_of(strong_all, on_dev[at:at + n]))
+                          cells_of(loc, on_dev[at:at + n]), strong_of(strong_all, on_dev[at:at + n]), keep, twin)
         if sched is not None:
             sched.step()
-        total += loss.double() * n
+        total += loss.double() * (n if keep is None else keep)
         at += n
         if i % sync_every == 0 or i == len(parts):
             if DEV.type == "cuda":
@@ -660,8 +734,104 @@ def stop_spec():
     return int(e), (int(b) if b else None)
 
 
+def val_rows_id(df, rows):
+    """A fold's early-stop slice as one identity: how many pictures, and a hash of their collection and image
+    names. The slice runs to thousands of images, too many to write out like a fold's held-out ids, and all a
+    kill line needs to see is whether a reference curve was drawn on exactly these rows."""
+    keys = sorted("%s/%s" % (d, i) for d, i in zip(df.dataset.values[rows], df.image.values[rows]))
+    return {"images": len(keys), "sha256": hashlib.sha256("\n".join(keys).encode()).hexdigest()}
+
+
+def slice_auroc(scores, df, rows):
+    """The early-stop slice's AUROC, and the same over each collection's rows of it. The pooled number is the
+    one early stopping reads and a kill line judges; the per-collection ones say which collection the fold's
+    slice is winning on. `scores` are the slice's pictures in its order (`predict_rows`)."""
+    truth = df.truth.values[rows]
+    which = df.dataset.values[rows]
+    out = {"auroc": auroc(scores, truth), "datasets": {}}
+    for d in sorted(set(which.tolist())):
+        out["datasets"][d] = auroc(scores[which == d], truth[which == d])
+    return out
+
+
+# The one-hour rule (owner, 2026-10-11 12:50: "Why do we not have scans that only run one hour? and then check the
+# results and see if they suck before wasting time"; "The one-hour probe" in docs/efficiency/README.md in the CrAInium). `train
+# --kill-ref V --kill-step E --kill-margin M` reads version V's curve of the same fold (fold<k>.curve.json beside
+# its checkpoint) and judges this run at its first curve point at epoch E or later: behind V by more than the
+# margin, the fold is killed there and its last partial checkpoint (300 s at most) is kept; within the margin it
+# trains on. Every run is judged against V's curve at the same epoch: an init here is one of our readers' trunks, a
+# new run from pretrained weights, not this detector continued. Refused when the two curves are not like for like:
+# with no curve for this fold, one drawn on other early-stop rows, one whose schedule ran over another number of
+# epochs (the same epoch then sits at another learning rate) or one with no point at the judged epoch, the run is
+# not a comparison and the owner's hour must not be spent on it.
+def kill_reference(kill, fold, val_rows, epochs, opts):
+    """The point fold `fold` has to reach by epoch kill["step"] ({epoch, auroc}), version kill["ref"]'s curve at
+    that epoch; None with no kill line. AUROC is higher is better. An init start (a reader's trunk) is a new run, so
+    it is held to the same epoch too. Refused when the two curves are not like for like: the reference has no curve
+    for this fold, drew it on other early-stop rows, ran its schedule over another number of epochs, or has no point
+    at the kill epoch or before. A run with no early-stop slice (val_share 0) has no AUROC to judge at all."""
+    if not kill:
+        return None
+    if not val_rows["images"]:
+        raise SystemExit("--kill-ref %d judges the early-stop slice's AUROC, but this run has no slice to judge "
+                         "(val_share 0): give it one (--set val_share=0.15)" % kill["ref"])
+    path = os.path.join(model_dir(kill["ref"]), "fold%d.curve.json" % fold)
+    if not os.path.exists(path):
+        raise SystemExit("--kill-ref %d has no learning curve for fold %d (%s): train that version first"
+                         % (kill["ref"], fold, path))
+    got = json.load(open(path, encoding="utf-8"))
+    if got.get("val_rows") != val_rows:
+        was = got.get("val_rows") or {}
+        raise SystemExit("--kill-ref %d drew fold %d's curve on other validation rows (%s images, hash %s, against "
+                         "this run's %s, %s): not like for like"
+                         % (kill["ref"], fold, was.get("images"), str(was.get("sha256"))[:12],
+                            val_rows["images"], val_rows["sha256"][:12]))
+    if got.get("epochs") != epochs:
+        raise SystemExit("--kill-ref %d ran fold %d's schedule over %s epochs and this run's over %d: the same epoch "
+                         "sits at another learning rate, not like for like" % (kill["ref"], fold, got.get("epochs"),
+                                                                               epochs))
+    points = [p for p in got.get("curve", []) if p["auroc"] == p["auroc"]]    # a lost look (NaN) is passed over
+    at = [p for p in points if p["epoch"] <= kill["step"]]
+    if kill["step"] > epochs:
+        raise SystemExit("--kill-step %d is past the %d epochs fold %d trains: it would never be judged"
+                         % (kill["step"], epochs, fold))
+    if not at:
+        raise SystemExit("--kill-ref %d has no curve point at epoch %d or before for fold %d: was it trained on "
+                         "the same early-stop rows?" % (kill["ref"], kill["step"], fold))
+    return at[-1]
+
+
+def record_point(led, series, x, y):
+    """One curve point to the run's ledger row (`led` may be None). Recording never fails a run: a point that cannot
+    be written is dropped, the training goes on."""
+    if led is None:
+        return
+    try:
+        led.point(series, x, y)
+    except Exception:
+        pass
+
+
+def judge(kill, line, fold, ep, seconds, v, led):
+    """Judge the fold's curve point (epoch `ep`, `seconds` trained, slice AUROC `v`) against the reference `line`:
+    at the kill epoch or later, a fold behind by more than the margin stops here (its last partial is kept), one
+    within it trains on, and the margin goes to `led` either way. Returns the line, or None once it is judged."""
+    if line is None or ep < kill["step"] or v != v:
+        return line
+    bar = line["auroc"] - kill["margin"]
+    said = ("fold %d at epoch %d (%.0f s): %.4f on the early-stop slice, against %.4f (version %d's curve at epoch "
+            "%d %.4f, less %g)" % (fold, ep, seconds, v, bar, kill["ref"], line["epoch"], line["auroc"],
+                                   kill["margin"]))
+    if led is not None:
+        led.number("kill_line_margin", v - bar)    # positive is ahead, as the CT kill line records it
+    if v < bar:
+        raise SystemExit("KILLED by its kill line: " + said)
+    print("  kill line passed: " + said, flush=True)
+    return None
+
+
 def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, val_share=VAL_SHARE, opts=None,
-               partial=None, fingerprint=None, loc=None, extra_rows=None):
+               partial=None, fingerprint=None, loc=None, extra_rows=None, kill=None, led=None):
     """Train on the development units outside `fold`, early-stopping on a slice of them. With
     `val_share` 0 there is no slice: every unit trains, and the last epoch is the model. `opts` are
     the trial settings (SETTINGS) beyond those two. `loc` is the box targets (cells, mask flags) by
@@ -669,9 +839,14 @@ def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, val_sha
     pool pictures (pseudo_csv): they join the training in every fold and are never in its slice or its held-out set.
 
     With `partial` (a path) and `fingerprint`, a partial checkpoint (net, optimizer, scheduler, best state,
-    early-stop counter, history, generators) is saved there after every epoch and, mid-epoch, whenever
-    core.ckpt.Every is due (300 s); one with the same fingerprint is continued from. The caller clears it
-    once the fold's final checkpoint is saved."""
+    early-stop counter, history, the fold's curve so far, generators) is saved there after every epoch and,
+    mid-epoch, whenever core.ckpt.Every is due (300 s); one with the same fingerprint is continued from. The
+    caller clears it once the fold's final checkpoint is saved. With `kill` ({"ref", "step", "margin"}), the
+    fold is judged at its first curve point at the kill epoch or later against version kill["ref"]'s curve
+    (kill_reference) and stops there when it is behind; the margin goes to `led` either way, before an epoch's
+    partial save, so a resumed fold keeps every point of its curve.
+
+    Returns the net, the fold's info, its held-out rows, their scores and its curve ({val_rows, points})."""
     global PRIOR_PEAK_GB
     PRIOR_PEAK_GB = 0.0
     opts = opts or {}
@@ -702,6 +877,7 @@ def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, val_sha
     forward = forward_of(net, opts)
     onecycle = opts.get("schedule", "cosine") == "onecycle"
     per_epoch = len(tr) // batch if fixed else -(-len(tr) // batch)
+    tail = len(tr) % batch if opts.get("pad_last") else 0      # the real rows of the padded last batch (idea 162)
     opt = make_opt(net, CFG["lr"], opts)
     if onecycle:
         sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=float(opts.get("max_lr", 1e-3)),
@@ -715,6 +891,7 @@ def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, val_sha
     loss_fn = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
     g_cpu = torch.Generator().manual_seed(seed + fold)
     g_dev = torch.Generator(device=DEV).manual_seed(seed + fold)
+    twin = twin_of(net, opts, pix.shape[-1], mean, sd, seed + fold)       # idea 158: None unless twin_weight
     best, best_state, since = -1.0, None, 0
     pace = polite.Pace()
     full = pix.shape[-1]
@@ -723,6 +900,8 @@ def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, val_sha
     sync_every = int(opts.get("sync_every", 1))
     strong_all = torch.as_tensor(df.pseudo.values, dtype=torch.bool, device=DEV) if opts.get("strong_aug") else None
     took = []
+    curve = {"val_rows": val_rows_id(df, val), "epochs": epochs, "points": []}    # a later kill line's reference
+    line = kill_reference(kill, fold, curve["val_rows"], epochs, opts)
     if sync_every > 1:
         # Every row's place in the pixel tensor, collection and truth, on the card once a fold.
         stack_rows = torch.as_tensor(df.stack_row.values, dtype=torch.long, device=pix.device)
@@ -740,7 +919,8 @@ def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, val_sha
         peak = max(PRIOR_PEAK_GB, torch.cuda.max_memory_allocated() / 2 ** 30) if DEV.type == "cuda" else 0.0
         ckpt.save_partial(partial, {
             "net": net.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "epoch": done,
-            "mid": mid, "best": best, "best_state": best_state, "since": since, "took": took, "px": px,
+            "mid": mid, "best": best, "best_state": best_state, "since": since, "took": took,
+            "curve": curve["points"], "px": px,
             "seconds": prior_s + time.time() - began_fold, "peak_gb": peak,
             "g_cpu": g_cpu.get_state(), "g_dev": g_dev.get_state(), "rng": ckpt.rng_state(),
             "fingerprint": fingerprint})
@@ -762,6 +942,7 @@ def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, val_sha
         opt.load_state_dict(ck["opt"])
         sched.load_state_dict(ck["sched"])
         best, since, took = ck["best"], ck["since"], list(ck["took"])
+        curve["points"] = list(ck.get("curve") or [])    # read before the save that stopped the fold, so a resume keeps them
         best_state = {k: t.to(DEV) for k, t in ck["best_state"].items()} if ck["best_state"] is not None else None
         px, prior_s = ck["px"], ck["seconds"]
         PRIOR_PEAK_GB = ck["peak_gb"]
@@ -791,34 +972,53 @@ def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, val_sha
         if px != was and DEV.type == "cuda":
             torch.cuda.empty_cache()
         if sync_every > 1:
+            epoch_batches = list(batches(tr, batch, g_cpu, drop_last=fixed, pad=bool(tail)))
             total = run_epoch_queued(forward, opt, sched if onecycle else None, loss_fn, pix, stack_rows,
-                                     which_all, truth_all, list(batches(tr, batch, g_cpu, drop_last=fixed)),
+                                     which_all, truth_all, epoch_batches,
                                      mean, sd, g_dev, opts, px, sync_every, pace, skipped, total,
-                                     after_batch if every else None, loc, strong_all)
-        for n_done, rows in (enumerate(batches(tr, batch, g_cpu, drop_last=fixed), 1) if sync_every <= 1 else ()):
+                                     after_batch if every else None, loc, strong_all, twin, tail)
+            if led is not None:
+                led.items(sum(len(np.unique(r)) for r in epoch_batches[skipped:]), "pictures")
+        for n_done, rows in (enumerate(batches(tr, batch, g_cpu, drop_last=fixed, pad=bool(tail)), 1)
+                             if sync_every <= 1 else ()):
             if n_done <= skipped:
                 continue
             began = time.time()
             x, which, y, _m, _s = feed(pix, df, rows, mean, sd, n_datasets)
+            keep = tail if tail and n_done == per_epoch else None
             loss = train_step(forward, opt, loss_fn, x, which, y, mean, sd, g_dev, opts, px, cells_of(loc, rows),
-                              strong_of(strong_all, rows))
+                              strong_of(strong_all, rows), keep, twin)
+            if led is not None:
+                led.items(len(rows) if keep is None else keep, "pictures")
             if onecycle:
                 sched.step()
-            total += float(loss) * len(rows)
+            step_loss = float(loss)
+            total += step_loss * (len(rows) if keep is None else keep)
+            gstep = (ep - 1) * per_epoch + n_done
+            if gstep % 50 == 0:
+                record_point(led, "train.loss@step", gstep, step_loss)
             pace.rest(time.time() - began)       # core/polite.py: half the card while somebody is at it
             if every:
                 after_batch(n_done, total)
         if not onecycle:
             sched.step()
         took.append(time.time() - t0)
+        record_point(led, "epoch_s", ep, took[-1])
+        record_point(led, "train.loss", ep, total / max(len(tr), 1))
+        record_point(led, "lr", ep, opt.param_groups[0]["lr"])
         if not len(val):
             best, best_state = float("nan"), None
             print("  epoch %2d  loss %.4f  %.0f s%s" % (ep, total / max(len(tr), 1), time.time() - t0,
                                                        "  at %d px" % px if px != full else ""), flush=True)
         else:
-            v = auroc(predict_rows(net, pix, df, val, mean, sd, n_datasets, batch, fixed), df.truth.values[val])
+            vals = slice_auroc(predict_rows(net, pix, df, val, mean, sd, n_datasets, batch, fixed), df, val)
+            v = vals["auroc"]
+            record_point(led, "val.auroc", ep, v)
+            spent = round(prior_s + time.time() - began_fold, 1)   # seconds trained over the fold's whole life
+            curve["points"].append({"epoch": ep, "seconds": spent, **vals})
             print("  epoch %2d  loss %.4f  val auroc %.4f  %.0f s" % (ep, total / max(len(tr), 1), v,
                                                                       time.time() - t0), flush=True)
+            line = judge(kill, line, fold, ep, spent, v, led)
             if v > best + 1e-4:
                 best, since = v, 0
                 best_state = {k: t.detach().clone() for k, t in net.state_dict().items()}
@@ -841,7 +1041,7 @@ def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, val_sha
     oof = held_out_scores(net, pix, df, te, mean, sd, n_datasets, batch, opts)
     return net, {"fold": fold, "epochs": ep, "val_auroc": best, "mean": float(mean), "sd": float(sd),
                  "train_images": len(tr), "val_images": len(val), "predicted_images": len(te),
-                 "epoch_seconds": [round(v, 2) for v in took]}, te, oof
+                 "epoch_seconds": [round(v, 2) for v in took]}, te, oof, curve
 
 
 def check_settings(settings):
@@ -870,6 +1070,20 @@ def check_settings(settings):
             if gone:
                 raise SystemExit("loc_weight needs the box caches of %s: run detector.py boxes first (--size %s)"
                                  % (", ".join(gone), size))
+    if "twin_weight" in settings:
+        w = settings["twin_weight"]
+        if isinstance(w, bool) or not isinstance(w, (int, float)) or w <= 0:
+            raise SystemExit("twin_weight is a number above 0 (leave the setting out for none), not %r" % (w,))
+        if settings.get("sizes") or settings.get("canvas"):
+            raise SystemExit("twin_weight needs PediURF's 384 px cache: not with sizes or canvas")
+        pediurf.load()      # exits with the build command when the cache is missing or no longer matches the set
+    if "pad_last" in settings and settings["pad_last"] not in (None, False, True):
+        raise SystemExit("pad_last is true or false, not %r" % (settings["pad_last"],))
+    if settings.get("pad_last"):
+        if settings.get("fixed_batch"):
+            raise SystemExit("pad_last and fixed_batch do not go together: each is an answer to the same short last batch")
+        if loc_weight_of(settings) > 0:
+            raise SystemExit("pad_last and loc_weight do not go together: the box head's cell loss is not masked on padding")
     if "pseudo_csv" in settings:
         if not isinstance(settings["pseudo_csv"], str):
             raise SystemExit("pseudo_csv is the path of a pseudo.py score csv, as text")
@@ -934,8 +1148,21 @@ def save_fold(path, payload, partial):
     ckpt.clear_partial(partial)
 
 
-def train(version, epochs, batch, settings=None):
-    """`settings`: the trial settings described at SETTINGS; none of them is version 1's recipe.
+def write_curve(version, fold, curve):
+    """fold<k>.curve.json beside the fold's checkpoint: the early-stop slice's identity and its AUROC at the end
+    of every epoch, the curve a later `train --kill-ref` judges against (kill_reference). Written whole, then
+    renamed, so a reader never sees half a file."""
+    path = os.path.join(model_dir(version), "fold%d.curve.json" % fold)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({"version": version, "fold": fold, "val_rows": curve["val_rows"], "epochs": curve["epochs"],
+                   "curve": curve["points"]}, f, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def train(version, epochs, batch, settings=None, kill=None):
+    """`settings`: the trial settings described at SETTINGS; none of them is version 1's recipe. `kill`
+    ({"ref", "step", "margin"}) is the one-hour rule's kill line (kill_reference); it is not a setting and stays
+    out of the fingerprint, so a run resumes the same with it or without it.
 
     A restarted run resumes from the folds whose saved fingerprint matches this run's (RAIDIOLOGY_NO_RESUME=1
     to retrain them all)."""
@@ -988,13 +1215,15 @@ def train(version, epochs, batch, settings=None):
         with ledger.run("detector", "train fold %d v%d" % (k, version)) as led:
             # Settings only when given, so a default run compares with the ledger's earlier ones.
             led.settings_from({"epochs": epochs, "batch": batch, "cfg": CFG, **({"settings": settings} if settings else {})})
-            net, info, rows, scores = train_fold(pix, df, dev_rows, k, epochs, batch,
-                                                 seed, n_datasets, val_share, settings,
-                                                 partial=os.path.join(out, "fold%d.partial.pt" % k),
-                                                 fingerprint={**fingerprint, "fold": k}, loc=loc, extra_rows=extra)
+            net, info, rows, scores, curve = train_fold(pix, df, dev_rows, k, epochs, batch,
+                                                        seed, n_datasets, val_share, settings,
+                                                        partial=os.path.join(out, "fold%d.partial.pt" % k),
+                                                        fingerprint={**fingerprint, "fold": k}, loc=loc,
+                                                        extra_rows=extra, kill=kill, led=led)
             oof.iloc[rows] = scores
             save_fold(path, {"state": net.state_dict(), "cfg": CFG, "info": info,
                              "fingerprint": {**fingerprint, "fold": k}}, os.path.join(out, "fold%d.partial.pt" % k))
+            write_curve(version, k, curve)
             led.number("val_auroc", info["val_auroc"]).number("epochs", info["epochs"], "count")
             led.number("train_images", info["train_images"], "count")
             if DEV.type == "cuda":
@@ -1116,8 +1345,8 @@ def loop(epochs, batch, settings, fold=0):
     dev_rows = df.index.values[df.readable.values]
     with ledger.run("detector", "loop fold %d" % fold) as led:
         led.settings_from({"epochs": epochs, "batch": batch, **({"settings": settings} if settings else {})})
-        _net, info, _rows, _scores = train_fold(pix, df, dev_rows, fold, epochs, batch, seed,
-                                                len(datasets.NAMES), 0.0, settings)
+        _net, info, _rows, _scores, _curve = train_fold(pix, df, dev_rows, fold, epochs, batch, seed,
+                                                        len(datasets.NAMES), 0.0, settings, led=led)
         later = info["epoch_seconds"][1:] or info["epoch_seconds"]
         led.number("seconds_an_epoch", float(np.median(later)), "s")
         led.number("first_epoch_seconds", info["epoch_seconds"][0], "s")
@@ -1528,6 +1757,81 @@ def box_selftests():
     print("selftest: a single-cell box map survives the warp, 8 affines", flush=True)
 
 
+def loop_ab(batch, pad_last, folds=(0, 1)):
+    """Seconds each fold's first epoch takes (idea 162's A/B), in one process so cuDNN's tuning from the first
+    fold is what the later folds meet: with pad_last the last batch has the standing shape, without it each
+    fold's odd remainder is a new shape and tunes again. Run it in a fresh process per pair (the orchestrator's
+    three pairs). Each fold trains one epoch on the real development table, nothing saved."""
+    settings = {"pad_last": True} if pad_last else {}
+    check_settings(settings)
+    card.require_card(DEV, torch)
+    limit_card_memory()
+    seed = datasets.SEED
+    torch.manual_seed(seed)
+    df, arrays, _ = table(("dev",))
+    pix = stack(df, arrays)
+    dev_rows = df.index.values[df.readable.values]
+    for fold in folds:
+        _net, info, _rows, _scores, _curve = train_fold(pix, df, dev_rows, fold, 1, batch, seed,
+                                                        len(datasets.NAMES), 0.0, settings)
+        print("loop-ab pad_last %s fold %d first_epoch_seconds %.2f"
+              % (bool(pad_last), fold, info["epoch_seconds"][0]), flush=True)
+
+
+def pad_twin_selftests():
+    """pad_last and twin_weight (ideas 162 and 158) on the processor, at the tiny widths `selftest` sets. A short
+    last batch is filled with repeats of its own rows, and the padded batch's loss is the unpadded batch's
+    (kept_loss); with no twin_weight the net has the version-1 keys and no twin head; with one, the twin loss is a
+    negative cosine that reaches the trunk and the predictor; a training step with padding and the twin loss
+    runs and moves the weights; and the settings that do not go together are refused."""
+    idx = np.arange(10)
+    parts = list(batches(idx, 4, None, pad=True))
+    assert len(parts) == 3 and all(len(p) == 4 for p in parts), "pad: parts %s" % [len(p) for p in parts]
+    assert list(parts[2][:2]) == [8, 9] and set(parts[2].tolist()) == {8, 9}, "pad: the repeats are not its own rows"
+    assert [len(p) for p in batches(idx, 4, None)] == [4, 4, 2], "pad off changed the last batch"
+
+    loss_fn = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([1.5]))
+    logit, y = torch.randn(4), torch.tensor([1.0, 0.0, 1.0, 0.0])
+    assert torch.allclose(kept_loss(loss_fn, logit, y, 2), loss_fn(logit[:2], y[:2])), "kept_loss is not the unpadded loss"
+
+    torch.manual_seed(3)
+    plain = make_net(2, {"layout": "plain"})
+    assert not any(k.startswith("twin_") for k in plain.state_dict()), "twin_weight absent built a twin head"
+    torch.manual_seed(3)
+    net = make_net(2, {"layout": "plain", "twin_weight": 0.5})
+    assert any(k.startswith("twin_proj.") for k in net.state_dict()), "twin_weight 0.5 built no twin head"
+    xa, xb = torch.rand(6, 1, 64, 64), torch.rand(6, 1, 64, 64)
+    tl = net.twin_loss(xa, xb)
+    assert tl.dim() == 0 and torch.isfinite(tl) and -1.0 <= float(tl) <= 1.0, "twin loss %s" % tl
+    tl.backward()
+    assert net.trunk[0][0].weight.grad is not None and net.twin_pred[0].weight.grad is not None, "twin: no gradient"
+
+    opts = {"layout": "plain", "twin_weight": 0.5, "pad_last": True}
+    arr = np.random.default_rng(4).integers(0, 255, (10, 2, 64, 64), dtype=np.uint8)
+    twin = {"net": net, "weight": 0.5, "arr": arr, "rng": np.random.default_rng(5),
+            "mean": torch.tensor(0.4), "sd": torch.tensor(0.25)}
+    opt, g = make_opt(net, CFG["lr"], opts), torch.Generator().manual_seed(9)
+    before = net.head.weight.detach().clone()
+    x = torch.rand(4, 1, 64, 64, generator=torch.Generator().manual_seed(1))
+    which = F.one_hot(torch.arange(4) % 2, 2).float()
+    y = (torch.arange(4) % 2).float()
+    loss = train_step(net, opt, loss_fn, x, which, y, torch.tensor(0.4), torch.tensor(0.25), g, opts,
+                      keep=2, twin=twin)
+    assert torch.isfinite(loss) and not torch.equal(before, net.head.weight.detach()), "padded twin step did not train"
+
+    for bad, want in (({"twin_weight": 0}, "twin_weight is a number above 0"),
+                      ({"twin_weight": 0.5, "sizes": [[1, 256]]}, "PediURF's 384 px cache"),
+                      ({"pad_last": True, "fixed_batch": True}, "pad_last and fixed_batch")):
+        try:
+            check_settings(bad)
+            raise AssertionError("check_settings took %s" % bad)
+        except SystemExit as e:
+            assert want in str(e), "%s said %s" % (bad, e)
+    print("selftest: pad_last fills the last batch with its own rows and keeps the unpadded loss; twin_weight "
+          "absent builds no head, present trains the trunk and predictor; the twin and pad steps run; refusals hold",
+          flush=True)
+
+
 def selftest():
     """Mid-fold resume on the processor with a tiny synthetic fold (about a minute, no data, no card).
 
@@ -1535,7 +1839,9 @@ def selftest():
     batch 3 of epoch 2 (queued loop, a partial every batch), resumes each, and asserts: the resume starts where
     the partial stopped, its optimizer state, scheduler, best score and early-stop counter equal the saved ones,
     only the remaining epochs run, the finished fold equals the uninterrupted one, the partial is gone after the
-    fold's save, and a corrupt partial is renamed .bad with a fresh start."""
+    fold's save, and a corrupt partial is renamed .bad with a fresh start. Then the kill line: a fold level with
+    its reference trains on, one behind it is killed at the kill epoch with the margin recorded, and a reference
+    drawn on other rows, a missing one or a kill epoch past the fold's epochs is refused."""
     import contextlib
     import io
     import re
@@ -1555,8 +1861,9 @@ def selftest():
         truth = (patient % 2).astype(np.float32)
         pix = torch.randint(0, 120, (n, 64, 64), dtype=torch.uint8, generator=g)
         pix[torch.as_tensor(truth > 0)] += 100
-        df = pd.DataFrame({"dataset_index": 0, "patient": patient, "truth": truth, "fold": patient % 5,
-                           "stack_row": np.arange(n), "readable": True})
+        df = pd.DataFrame({"dataset_index": 0, "dataset": "synthetic", "image": ["%d.png" % i for i in range(n)],
+                           "patient": patient, "truth": truth, "fold": patient % 5, "stack_row": np.arange(n),
+                           "readable": True})
         rows = np.arange(n)
 
         def same(a, b):
@@ -1568,12 +1875,13 @@ def selftest():
                 return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
             return a == b
 
-        def fold_run(partial, fp, opts):
+        def fold_run(partial, fp, opts, kill=None, led=None):
             buf = io.StringIO()
             torch.manual_seed(1)                # train() seeds once per run; here every fold starts alike
             try:
                 with contextlib.redirect_stdout(buf):
-                    out = train_fold(pix, df, rows, 0, epochs, batch, 7, 1, 0.3, opts, partial, fp)
+                    out = train_fold(pix, df, rows, 0, epochs, batch, 7, 1, 0.3, opts, partial, fp,
+                                     kill=kill, led=led)
             except SelfTestStop:
                 out = None
             return out, buf.getvalue()
@@ -1582,13 +1890,17 @@ def selftest():
             return [int(m) for m in re.findall(r"^  epoch +(\d+) ", text, re.M)]
 
         def final_same(a, b, what):
-            (na, ia, _ta, oa), (nb, ib, _tb, ob) = a, b
+            (na, ia, _ta, oa, ca), (nb, ib, _tb, ob, cb) = a, b
             for (ka, va), (kb, vb) in zip(na.state_dict().items(), nb.state_dict().items()):
                 assert torch.allclose(va.float(), vb.float(), rtol=1e-4, atol=1e-5), \
                     "%s: weight %s differs" % (what, ka)
             assert abs(ia["val_auroc"] - ib["val_auroc"]) < 1e-6 and ia["epochs"] == ib["epochs"], what
             assert len(ia["epoch_seconds"]) == len(ib["epoch_seconds"]), what
             assert np.allclose(oa, ob, atol=1e-5), "%s: held-out scores differ" % what
+            assert ca["val_rows"] == cb["val_rows"], "%s: the curves' slices differ" % what
+            assert [p["epoch"] for p in ca["points"]] == [p["epoch"] for p in cb["points"]] and np.allclose(
+                [p["auroc"] for p in ca["points"]], [p["auroc"] for p in cb["points"]], atol=1e-6), \
+                "%s: the resumed curve differs from the uninterrupted one" % what
 
         with tempfile.TemporaryDirectory() as tmp:
             for label, opts, stop, resume_at, batch_done in (
@@ -1651,7 +1963,61 @@ def selftest():
                     continue
                 raise AssertionError("init: a bad file or name was not refused")
             print("selftest: init copies the trunk, refuses a file without weights and an unknown name", flush=True)
+            # the kill line, judged at epoch 2 against curve files written as train() writes them
+            was_dir = globals()["model_dir"]
+            globals()["model_dir"] = lambda v: os.path.join(tmp, "detector-v%d" % v)
+            try:
+                os.environ["RAIDIOLOGY_SAVE_EVERY_S"] = "100000"
+                base, _ = fold_run(None, None, {"layout": "plain"})
+                assert len(base[4]["points"]) >= 2 and base[4]["val_rows"]["images"], "kill: no curve drawn"
+                ahead = dict(base[4], points=[dict(p, auroc=p["auroc"] + 0.5) for p in base[4]["points"]])
+                other = dict(base[4], val_rows=dict(base[4]["val_rows"], sha256="0" * 64))
+                longer = dict(base[4], epochs=epochs * 2)
+                for v, curve in ((1, base[4]), (2, ahead), (3, other), (5, longer)):
+                    os.makedirs(model_dir(v), exist_ok=True)
+                    write_curve(v, 0, curve)
+
+                class Led:
+                    def __init__(self):
+                        self.got = {}
+
+                    def number(self, key, value, *rest):
+                        self.got[key] = value
+                        return self
+                led = Led()
+                out, text = fold_run(None, None, {"layout": "plain"}, {"ref": 1, "step": 2, "margin": 0.01}, led)
+                assert "kill line passed" in text and epochs_run(text) == list(range(1, epochs + 1)), "kill: level run"
+                assert abs(led.got["kill_line_margin"] - 0.01) < 1e-6, "kill: margin %s" % led.got
+                final_same(base, out, "kill line passed against no kill line")
+                # a reference 0.005 ahead of the fold: the fold trails it, within the 0.01 margin, so it trains on
+                # (v6: v5 is the curve drawn over twice the epochs; the reference keeps base's schedule)
+                near = dict(base[4], points=[dict(p, auroc=p["auroc"] + 0.005) for p in base[4]["points"]])
+                os.makedirs(model_dir(6), exist_ok=True)
+                write_curve(6, 0, near)
+                led = Led()
+                out, text = fold_run(None, None, {"layout": "plain"}, {"ref": 6, "step": 2, "margin": 0.01}, led)
+                assert "kill line passed" in text and epochs_run(text) == list(range(1, epochs + 1)), "kill: near"
+                assert abs(led.got["kill_line_margin"] - 0.005) < 1e-6, "kill: within-margin margin %s" % led.got
+                final_same(base, out, "kill line passed within the margin")
+                for v, step, want in ((2, 2, "KILLED by its kill line"), (3, 2, "other validation rows"),
+                                      (4, 2, "no learning curve"), (1, epochs + 1, "past the"),
+                                      (5, 2, "another learning rate")):
+                    led = Led()
+                    try:
+                        fold_run(None, None, {"layout": "plain"}, {"ref": v, "step": step, "margin": 0.0}, led)
+                    except SystemExit as e:
+                        assert want in str(e), "kill: v%d said %s" % (v, e)
+                        assert (want.startswith("KILLED")) == ("kill_line_margin" in led.got), \
+                            "kill: v%d margin %s" % (v, led.got)
+                        continue
+                    raise AssertionError("kill: v%d step %d was not stopped" % (v, step))
+            finally:
+                globals()["model_dir"] = was_dir
+            print("selftest: kill line passes a level fold and one within the margin, kills one behind at the kill "
+                  "epoch, refuses other rows, a missing curve, a step past the epochs and a schedule over other "
+                  "epochs", flush=True)
         box_selftests()
+        pad_twin_selftests()
         print("selftest: ok", flush=True)
     finally:
         DEV, RESUME_PROBE = saved_dev, None
@@ -1672,6 +2038,10 @@ def main():
     t.add_argument("--epochs", type=int, default=CFG["epochs"])
     t.add_argument("--batch", type=int, default=CFG["batch"])
     t.add_argument("--set", action="append", default=[], help="key=<json>: %s" % ", ".join(sorted(SETTINGS)))
+    t.add_argument("--kill-ref", type=int, default=None,
+                   help="the one-hour rule: the version whose fold<k>.curve.json this run is judged against")
+    t.add_argument("--kill-step", type=int, default=None, help="the epoch the kill line judges at")
+    t.add_argument("--kill-margin", type=float, default=0.0, help="the AUROC this run may trail the reference by")
     b = sub.add_parser("bench", help="milliseconds a training step, for tools/ab.py")
     b.add_argument("--batch", type=int, default=CFG["batch"])
     b.add_argument("--steps", type=int, default=60)
@@ -1681,6 +2051,10 @@ def main():
     lp.add_argument("--batch", type=int, default=CFG["batch"])
     lp.add_argument("--fold", type=int, default=0)
     lp.add_argument("--set", action="append", default=[], help="key=<json>: %s" % ", ".join(sorted(SETTINGS)))
+    lab = sub.add_parser("loop-ab", help="seconds each fold's first epoch takes, with or without pad_last (idea 162)")
+    lab.add_argument("--batch", type=int, default=CFG["batch"])
+    lab.add_argument("--folds", type=lambda s: tuple(int(v) for v in s.split(",")), default=(0, 1))
+    lab.add_argument("--pad-last", action="store_true", help="pad each fold's last batch to the standing shape")
     sub.add_parser("selftest", help="mid-fold resume, init and box head checks on the processor")
     bx = sub.add_parser("boxes", help="the fracture box maps for the development pictures (loc_weight)")
     bx.add_argument("--size", type=prepare.size_arg, default=prepare.SIZE, help="the picture cache's size")
@@ -1702,7 +2076,10 @@ def main():
         torch.backends.cudnn.allow_tf32 = True
     torch.manual_seed(datasets.SEED)
     if a.cmd == "train":
-        train(a.version, a.epochs, a.batch, sets.parse(a.set))
+        if (a.kill_ref is None) != (a.kill_step is None):
+            ap.error("--kill-ref and --kill-step go together")
+        kill = {"ref": a.kill_ref, "step": a.kill_step, "margin": a.kill_margin} if a.kill_ref is not None else None
+        train(a.version, a.epochs, a.batch, sets.parse(a.set), kill)
     elif a.cmd == "bench":
         bench(a.batch, sets.parse(a.set), a.steps)
     elif a.cmd == "selftest":
@@ -1713,6 +2090,8 @@ def main():
         hotcell(a.version)
     elif a.cmd == "loop":
         loop(a.epochs, a.batch, sets.parse(a.set), a.fold)
+    elif a.cmd == "loop-ab":
+        loop_ab(a.batch, a.pad_last, a.folds)
     elif a.cmd == "image":
         rows, meta = score_images(a.paths, a.version, a.profile)
         for r in rows:

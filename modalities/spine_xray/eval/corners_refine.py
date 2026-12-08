@@ -245,13 +245,14 @@ def predict(net, windows, pi, mean, sd, batch=128):
 PROBE = {}   # the selftest reads what the last train_fold did: steps run, where it resumed, what it loaded
 
 
-def train_fold(fold, data, o, pace, partial=None, fp=None):
+def train_fold(fold, data, o, pace, partial=None, fp=None, led=None):
     """Train on the other folds' patients, return the net and the held-out patients' corners in original pixels.
     With `partial` and `fp`, a partial checkpoint is saved after every epoch and whenever core.ckpt.Every is due
-    (300 s) inside one; a partial with the same fingerprint is continued from (corners.save_progress / restore)."""
+    (300 s) inside one; a partial with the same fingerprint is continued from (corners.save_progress / restore).
+    With `led` (the run's ledger), each epoch's seconds go to its curve, and the loss on the epochs the print shows it."""
     fold_of, windows, truth, v1 = data["fold"], data["windows"], data["truth"], data["v1"]
     off = window_offsets(v1)
-    tr = np.where(fold_of != fold)[0]
+    tr = np.where((fold_of != fold) & ~buu.never_trained(data["ids"], fold))[0]     # not a held-out patient's twin film
     te = np.where(fold_of == fold)[0]
     torch.manual_seed(o["seed"] + fold)
     rng = np.random.default_rng(o["seed"] + fold)
@@ -321,6 +322,8 @@ def train_fold(fold, data, o, pace, partial=None, fp=None):
             loss.backward()
             opt.step()
             sched.step()
+            if led is not None:
+                led.items(len(idx), "crops")
             tot_loss, tot_px = tot_loss + loss.detach(), tot_px + px.detach()
             if DEV.type == "cuda" and (s + 1) % 8 == 0:
                 torch.cuda.synchronize()
@@ -335,6 +338,16 @@ def train_fold(fold, data, o, pace, partial=None, fp=None):
         if ep == 1 or ep % 5 == 0 or ep == o["epochs"]:
             print("  epoch %3d  loss %.4f  corner miss on training batches %.2f px  %.0f s"
                   % (ep, float(tot_loss) / per_epoch, float(tot_px) / per_epoch, took[-1]), flush=True)
+            if led is not None:                              # the loss is read here already: no new sync
+                try:
+                    led.point("train.loss", ep, float(tot_loss) / per_epoch)
+                except Exception:  # noqa: BLE001  a record never fails the fold
+                    pass
+        if led is not None:
+            try:
+                led.point("epoch_s", ep, took[-1])
+            except Exception:  # noqa: BLE001
+                pass
         if partial and ep < o["epochs"]:
             corners.save_progress(partial, fp, net, opt, sched, [g_dev], epoch=ep + 1, step=0, order=None, took=took,
                                   sums=(0.0, 0.0), seconds=prior + time.time() - t_fold, np_rng=rng.bit_generator.state)
@@ -453,7 +466,7 @@ def train(version, folds, settings):
         with ledger.run("corners", "refine %s fold %d v%d" % (VIEW, k, version)) as led:
             led.settings_from({"view": VIEW, "settings": o})
             partial = os.path.join(d, "%s-fold%d.partial.pt" % (VIEW, k))
-            net, te, pred, info = train_fold(k, data, o, polite.Pace(), partial, fp + "|fold%d" % k)
+            net, te, pred, info = train_fold(k, data, o, polite.Pace(), partial, fp + "|fold%d" % k, led=led)
             write_fold(d, k, o, fp, data, net, te, pred, info, partial)
             miss = np.linalg.norm(pred - data["truth"][te], axis=-1).mean()
             miss1 = np.linalg.norm(data["v1"][te] - data["truth"][te], axis=-1).mean()

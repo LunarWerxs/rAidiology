@@ -391,7 +391,7 @@ def accounting_table(joined: pd.DataFrame, problems: list[str]) -> dict:
 def scores_table(groups: dict) -> dict:
     expected = {}
     for (method, dataset, split), group in groups.items():
-        if not group.scored:
+        if not (group.scored or group.has_score):
             continue
         for stratum in STRATA[dataset]:
             mask = group.strata[stratum]
@@ -407,6 +407,8 @@ def scores_table(groups: dict) -> dict:
                         continue
                     cells = auroc_cells(truth, group.score[mask], patients)
                 else:
+                    if not group.scored:
+                        continue
                     cells = counting_cells(metric, truth, group.pred[mask], patients)
                 expected[(dataset, split, stratum, metric, method)] = {**common, **cells}
     return expected

@@ -517,8 +517,9 @@ def load_init(net, name, say=print, path=None):
     return len(new)
 
 
-def train_fold(d, pix, fold, o, dev, partial, fingerprint, net_path):
-    """d: the training rows of the type (columns row, patient, y, fold as int). Returns (held-out positions, probabilities, best early-stop AUROC)."""
+def train_fold(d, pix, fold, o, dev, partial, fingerprint, net_path, led=None):
+    """d: the training rows of the type (columns row, patient, y, fold as int). Returns (held-out positions, probabilities, best early-stop AUROC).
+    With `led` (the run's ledger) the curve gets the step loss every 50 steps and each epoch's loss, early-stop AUROC, lr and seconds."""
     import torch
     import torch.nn as nn
     from core import ckpt
@@ -544,6 +545,7 @@ def train_fold(d, pix, fold, o, dev, partial, fingerprint, net_path):
     loss_fn = nn.BCEWithLogitsLoss()
     every = ckpt.Every()
     cuda = dev.type == "cuda"
+    gstep = 0                                           # the global step, for the ledger's train.loss@step
     for ep in range(epoch, o["epochs"]):
         net.train()
         t0, tot, n = time.time(), 0.0, 0
@@ -557,10 +559,27 @@ def train_fold(d, pix, fold, o, dev, partial, fingerprint, net_path):
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
-            tot, n = tot + float(loss) * len(yb), n + len(yb)
+            if led is not None:
+                led.items(len(xb), "pictures")
+            lv = float(loss)
+            tot, n = tot + lv * len(yb), n + len(yb)
+            gstep += 1
+            if led is not None and gstep % 50 == 0:     # the loss read above, one point per 50 steps
+                try:
+                    led.point("train.loss@step", gstep, lv)
+                except Exception:  # noqa: BLE001  a record never fails the fold
+                    pass
         sched.step()
         a = auroc(y[va], mammo.predict(net, pix, grow[va], mean, sd, dev))
         hist.append({"epoch": ep + 1, "loss": tot / max(n, 1), "val_auroc": a})
+        if led is not None:                             # values this loop already holds; no new sync
+            try:
+                led.point("train.loss", ep + 1, tot / max(n, 1))
+                led.point("val.auroc", ep + 1, a)
+                led.point("lr", ep + 1, sched.get_last_lr()[0])
+                led.point("epoch_s", ep + 1, time.time() - t0)
+            except Exception:  # noqa: BLE001  a record never fails the fold
+                pass
         if best_state is None or (a == a and a > best):
             best, best_state = (a if a == a else best), {k: v.detach().cpu().clone() for k, v in net.state_dict().items()}
         print("fold %d epoch %d/%d: loss %.4f, early-stop AUROC %.4f (best %.4f), %.0f s"
@@ -669,7 +688,7 @@ def train(version, typ, folds, epochs, sets):
             continue
         with ledger.run("experiment", "cbis v%d %s train fold %d (idea 31)" % (version, typ, k)) as led:
             led.settings_from(o)
-            te, z, best, hist = train_fold(tr, pix, k, o, dev, partial, fp + "|fold%d" % k, net_path)
+            te, z, best, hist = train_fold(tr, pix, k, o, dev, partial, fp + "|fold%d" % k, net_path, led=led)
             f = tr.iloc[te][["row", "patient", "fold", "y"]].copy()
             f["p"] = 1.0 / (1.0 + np.exp(-z.astype(np.float64)))
             f.to_csv(out_csv, index=False)

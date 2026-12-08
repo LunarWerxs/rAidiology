@@ -482,7 +482,7 @@ def size_balance_line(info):
     return "size_balance: used (cancer/benign, share) %s; dropped %s; %d training lesions left out" % (u, x, info["left_out"])
 
 
-def train_fold_net(scans, pos, neg, cfg, k, path, fp, early=None, mo=None):
+def train_fold_net(scans, pos, neg, cfg, k, path, fp, early=None, mo=None, led=None):
     """Train fold k's net (nodule_fpr.train_net), saving fold<k>.partial.pt beside `path` every
     RAIDIOLOGY_SAVE_EVERY_S seconds (core.ckpt, default 300) and continuing from one with the same fingerprint;
     the final checkpoint is saved at `path` and the partial removed. `early` = (pos, neg, steps) draws the first
@@ -502,7 +502,8 @@ def train_fold_net(scans, pos, neg, cfg, k, path, fp, early=None, mo=None):
         RamSampler.mo = mo
     try:
         net, secs, peak = nf.train_net(scans, first[0], (first[1], []), cfg, 1000 * int(cfg["seed"]) + k + 1,
-                                       "fold %d" % k, 0.0, partial, fp, then)  # prints "fold K: resumed mid-fold at step S of N"
+                                       "fold %d" % k, 0.0, partial, fp, then,  # prints "fold K: resumed mid-fold at step S of N"
+                                       led=led, prefix="fold%d." % k)
     finally:
         nf.Sampler = sampler
         RamSampler.mo = None
@@ -626,7 +627,7 @@ def train(a):
                             raise SystemExit("fold %d has no agreed training data" % k)
                         early = (pos_a, neg_a, n_early)
                     scans = {u: boxes[u] for u in {key[0] for key in pos + neg + mo_pos + mo_neg}}
-                    net, secs[k], peak = train_fold_net(scans, pos, neg, cfg, k, path, fp, early, mo)
+                    net, secs[k], peak = train_fold_net(scans, pos, neg, cfg, k, path, fp, early, mo, led=led)
                 rows = held[["seriesuid", "coordX", "coordY", "coordZ", "diameter_mm", "label", "fold"]].copy()
                 if nf.DEV.type == "cuda":
                     # training's freed blocks stay reserved and split; scoring's 64-crop layers need whole ones

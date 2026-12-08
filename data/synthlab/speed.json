@@ -1,0 +1,91 @@
+{
+ "per_idea": [
+  {
+   "id": "172",
+   "seconds": 7.166037082672119,
+   "cores": 12,
+   "verdict": "WIN"
+  },
+  {
+   "id": "136",
+   "seconds": 6.548161745071411,
+   "cores": 12,
+   "verdict": "WIN"
+  },
+  {
+   "id": "193",
+   "seconds": 9.986870765686035,
+   "cores": 12,
+   "verdict": "WIN"
+  },
+  {
+   "id": "192",
+   "seconds": 14.003060340881348,
+   "cores": 12,
+   "verdict": "ZERO"
+  },
+  {
+   "id": "189",
+   "seconds": 7.62207818031311,
+   "cores": 12,
+   "verdict": "LOSS"
+  },
+  {
+   "id": "185",
+   "seconds": 9.729398727416992,
+   "cores": 12,
+   "verdict": "WIN"
+  },
+  {
+   "id": "190",
+   "seconds": 10.904020071029663,
+   "cores": 12,
+   "verdict": "LOSS"
+  },
+  {
+   "id": "196",
+   "seconds": 8.462363481521606,
+   "cores": 12,
+   "verdict": "LOSS"
+  }
+ ],
+ "mean_seconds": 9.302748799324036,
+ "worst_seconds": 14.003060340881348,
+ "verdict_12_seeds": {
+  "label": "one idea, 12 seeds, 12 cores, cold (mean of the eight)",
+  "wall_seconds": 9.302748799324036,
+  "workers": 12,
+  "seeds": 12,
+  "ideas_per_hour": 386.9823938771287,
+  "x_vs_wall_3_5h": 1354.4383785699504,
+  "x_vs_fleet_0_35_per_hour": 1105.663982506082
+ },
+ "verdict_12_seeds_worst": {
+  "label": "slowest idea",
+  "wall_seconds": 14.003060340881348,
+  "workers": 12,
+  "seeds": 12,
+  "ideas_per_hour": 257.0866590847967,
+  "x_vs_wall_3_5h": 899.8033067967884,
+  "x_vs_fleet_0_35_per_hour": 734.5333116708478
+ },
+ "verdict_4_seeds": {
+  "label": "idea 172, 4 seeds, 4 cores, cold",
+  "wall_seconds": 6.640416145324707,
+  "workers": 4,
+  "seeds": 4,
+  "ideas_per_hour": 542.1346977680968,
+  "x_vs_wall_3_5h": 1897.4714421883386,
+  "x_vs_fleet_0_35_per_hour": 1548.9562793374193
+ },
+ "all_eight_in_one_batch": {
+  "label": "eight ideas sharing worlds, per idea, 12 cores",
+  "wall_seconds": 2.717122882604599,
+  "workers": 12,
+  "seeds": 12,
+  "ideas_per_hour": 1324.9308756139458,
+  "x_vs_wall_3_5h": 4637.25806464881,
+  "x_vs_fleet_0_35_per_hour": 3785.5167874684166
+ },
+ "batch_wall_seconds": 21.736983060836792
+}

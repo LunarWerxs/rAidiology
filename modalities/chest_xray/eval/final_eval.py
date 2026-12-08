@@ -103,6 +103,12 @@ def load_checked(eval_dir, versions):
             info = ck.get("info") or {}
             if "mean" not in info or "sd" not in info:
                 raise SystemExit("v%d fold %d: checkpoint has no info mean/sd" % (v, k))
+            if s.get("mae") and k == 0:             # the ViT's start: its pre-training pool must have been checked
+                import mae
+                import simsiam
+                with open(os.path.join(mae.mae_dir(int(s["mae"])), "meta.json"), encoding="utf-8") as f:
+                    pool = (json.load(f).get("pool") or {}).get("counts")
+                simsiam.guard_pool_checked(pool, "v%d's start, mae-v%d's pre-training pool," % (v, int(s["mae"])))
             c = reader.cache_size_of(s)
             caches.add(c)
             if s.get("arch") != "vit-s16":

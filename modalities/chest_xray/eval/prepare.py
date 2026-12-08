@@ -122,10 +122,18 @@ def _current(size, keys):
     return meta if meta.get("images") == keys and meta.get("size") == size else None
 
 
-def build(size=SIZE, rebuild=False, jobs=None):
-    """Decode every image of index() once into the cache; returns the json dict."""
+def build(size=SIZE, rebuild=False, jobs=None, dev_only=False):
+    """Decode every image of index() once into the cache; returns the json dict. dev_only: NIH's test-list pictures are
+    not read (their rows stay zero and are listed unreadable, so the rows still follow index()); the build stops if
+    any of them is on disk, since a dev-only machine must not hold one."""
     t0 = time.time()
-    keys = [str(k) for k in datasets.index().image]
+    idx = datasets.index()
+    keys = [str(k) for k in idx.image]
+    test = set(str(k) for k in idx.image[idx.nih_split == "test"]) if dev_only else set()
+    here = [k for k in test if os.path.exists(datasets.image_path(k))]
+    if here:
+        raise SystemExit("--dev-only: %d test-list pictures are on disk (first %s); fetch with --dev-only"
+                         % (len(here), here[0]))
     npy, js = cache_paths(size)
     if not rebuild:
         meta = _current(size, keys)
@@ -143,9 +151,13 @@ def build(size=SIZE, rebuild=False, jobs=None):
     del arr                                 # the workers open it themselves, one handle each
     print("decoding %d images to %dx%d in %d processes" % (n, size, size, jobs), flush=True)
     shapes, bad, errors = {}, set(), {}
-    done = 0
+    for k in test:
+        bad.add(k)
+        errors[k] = "test list, left out (dev-only build)"
+    rows = [i for i, k in enumerate(keys) if k not in test]
+    done = len(test)
     with ProcessPoolExecutor(max_workers=jobs, initializer=_open_worker, initargs=(part, size, keys)) as pool:
-        for row, key, shape, err in pool.map(_decode_into, range(n), chunksize=16):
+        for row, key, shape, err in pool.map(_decode_into, rows, chunksize=16):
             if err is not None:
                 bad.add(key)
                 errors[key] = err
@@ -161,7 +173,7 @@ def build(size=SIZE, rebuild=False, jobs=None):
     del arr
     os.replace(part, npy)
     meta = {"size": size, "built": time.strftime("%Y-%m-%d %H:%M:%S"), "images": keys,
-            "unreadable": [k for k in keys if k in bad],
+            "unreadable": [k for k in keys if k in bad], "test_left_out": len(test),
             "source_shape": {k: shapes[k] for k in keys if k in shapes}}
     tmp = js + ".part"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -230,10 +242,11 @@ def main(argv=None):
     ap.add_argument("--size", type=int, default=SIZE)
     ap.add_argument("--jobs", type=int, default=min(12, os.cpu_count() or 1))
     ap.add_argument("--rebuild", action="store_true", help="decode again even when the cache matches")
+    ap.add_argument("--dev-only", action="store_true", help="leave NIH's test-list pictures out (a training machine)")
     a = ap.parse_args(argv)
     if a.size < 8:
         raise SystemExit("--size must be at least 8")
-    build(size=a.size, rebuild=a.rebuild, jobs=max(1, a.jobs))
+    build(size=a.size, rebuild=a.rebuild, jobs=max(1, a.jobs), dev_only=a.dev_only)
 
 
 if __name__ == "__main__":

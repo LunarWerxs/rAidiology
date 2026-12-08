@@ -2,3 +2,6 @@
 records/models/*.jsonl -text
 records/provenance/*.tsv -text
 records/provenance/stamps/* binary
+
+# Scripts that run on rented Linux boxes keep LF on every checkout (a CRLF bash script fails there).
+tools/remote/**/*.sh text eol=lf

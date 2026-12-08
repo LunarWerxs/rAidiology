@@ -67,7 +67,9 @@ p { max-width: 68ch; }
 .browser-asks { margin: 12px 0 0; }
 .help { margin: 16px 0 0; color: var(--text-2); max-width: 68ch; }
 .help summary, details.reading summary { cursor: pointer; color: var(--text); font-weight: 600; padding: 8px 0; }
-.help ol { margin: 6px 0 10px; padding-inline-start: 22px; }
+.help ol { margin: 6px 0 10px; padding: 0; list-style: none; counter-reset: step; }
+.help ol li { counter-increment: step; position: relative; padding-inline-start: 46px; min-height: 34px; }
+.help ol li::before { content: counter(step); position: absolute; inset-inline-start: 0; top: 0; width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; display: grid; place-items: center; }
 .help li + li { margin-top: 8px; }
 .help p { margin: 0; }
 
@@ -173,7 +175,7 @@ p { max-width: 68ch; }
    so they stay in the black margin; phones swap them for R and L below. */
 .edge {
   position: absolute; padding: 2px 8px; border-radius: 999px; pointer-events: none;
-  background: rgba(0, 0, 0, 0.62); color: #fff; font-size: 0.875rem; font-weight: 600; line-height: 1.3; white-space: nowrap;
+  background: var(--label-bg); color: var(--on-dark-strong); font-size: 0.875rem; font-weight: 600; line-height: 1.3; white-space: nowrap;
 }
 .edge-left, .edge-right { white-space: normal; max-inline-size: 7em; text-align: center; border-radius: 10px; line-height: 1.25; }
 /* Top corner opposite the picture count, bottom corner opposite the scale bar: the four never meet. */
@@ -196,6 +198,7 @@ p { max-width: 68ch; }
 }
 @keyframes stage-spin { to { transform: rotate(360deg); } }
 .what { margin: 12px 0 0; color: var(--text-2); max-width: 72ch; }
+.viewer-head .what { flex: 1 1 100%; margin: 0; }
 .source { font-size: 0.86rem; }
 
 .scalebar {
@@ -253,6 +256,8 @@ p { max-width: 68ch; }
 }
 .card.next-step .btn { align-self: center; }
 .next-step .fine { margin: 0; flex: 1 1 14rem; }
+.next-step .own-scan { flex-basis: 100%; }
+.next-step .addr { font-weight: 600; white-space: nowrap; }
 /* The support ask is a quiet link in the sentence about the price, not a second button beside the first
    (round eleven: a bordered button there read as an ask in the middle of the lesson). Still a fingertip tall. */
 .next-step .text-link {
@@ -409,10 +414,10 @@ ul.plain code { color: var(--text); font-size: 0.88em; word-break: break-all; }
 /* Round 3: the viewer's small controls are secondary buttons (bordered, tinted, with the shared
    focus ring), not underlined links; the one primary button stays the one that starts something. */
 .viewer .btn.quiet {
-  text-decoration: none; background: var(--primary-soft); color: var(--primary-dark);
-  border: 2px solid var(--ctl-edge); padding-inline: 18px;
+  text-decoration: none; background: var(--card); color: #1a56b8;
+  border: 1px solid #1a56b8; min-height: 44px; padding-inline: 18px; box-shadow: none;
 }
-.viewer .btn.quiet:hover { background: var(--card); border-color: var(--primary); color: var(--primary-dark); }
+.viewer .btn.quiet:hover { background: var(--primary-soft); border-color: var(--primary-dark); color: var(--primary-dark); }
 .viewer .btn.quiet:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
 
 /* At laptop widths the picture is a column of its own, pinned under the site header and as tall as the window
@@ -487,11 +492,14 @@ ul.plain code { color: var(--text); font-size: 0.88em; word-break: break-all; }
   /* The pinned block ends in a clear edge and a shadow, so a row sliding under it reads as passing beneath. */
   .pane.viewer .pic-pin {
     position: sticky; inset-block-start: 0; z-index: 4; order: -2; background: var(--bg); padding-block: 6px 8px;
-    border-block-end: 1px solid var(--line); box-shadow: 0 8px 10px -6px rgba(15, 27, 42, 0.22);
+    border-block-end: 1px solid var(--line); box-shadow: var(--shadow-sticky);
   }
   .pane.viewer .stage { max-height: 32dvh; min-height: 180px; }
   /* Two lines of room, always: Previous and Next stay put whether the name is short or long. */
   .stage-caption { block-size: 3.2rem; box-sizing: border-box; overflow: hidden; padding: 4px 12px; }
+  /* The caption lies over the bottom of the picture (a translucent strip), so the pinned block is one caption-height
+     shorter and the list gets that room back. */
+  .pane.viewer .pic-pin .stage-caption { position: relative; z-index: 1; margin-block-start: -3.2rem; background: var(--shade-a55); border-color: transparent; }
   .name-tip, .caption-empty { font-size: 0.875rem; line-height: 1.3; }
   .name-tip { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   /* A soft shadow under the pinned block: rows slide under it the way they slide under any app bar. */
@@ -507,7 +515,7 @@ ul.plain code { color: var(--text); font-size: 0.88em; word-break: break-all; }
   .pane.viewer > .finding { order: 0; }
   /* The way out comes when the names do, before the notes. */
   .pane.viewer .viewer-foot { order: 1; margin-block: 10px 4px; }
-  .pane.viewer > .adjust, .pane.viewer > .what, .pane.viewer > .about-sample, .pane.viewer > .next-step { order: 2; }
+  .pane.viewer > .adjust, .pane.viewer > .about-sample, .pane.viewer > .next-step { order: 2; }
   .pane.viewer .footnote { order: 10; }
   /* A row scrolled to (keyboard focus) lands below the pinned block, not behind it. */
   .part-row { scroll-margin-block: calc(32dvh + 9rem) 1rem; }
@@ -583,22 +591,20 @@ ul.plain code { color: var(--text); font-size: 0.88em; word-break: break-all; }
    The title, how to step, the outline switch, the names and the way out run down the second column with the page.
    The first column keeps 380px, so a caption of two lines holds the longest description whole. */
 @media (orientation: landscape) and (max-height: 500px), (orientation: landscape) and (max-height: 720px) and (hover: none) and (pointer: coarse) {
-  /* Sideways the site header shrinks to its logo and menu button, floated at the top right of the names column. */
-  body:has(.pane.viewer:not([hidden])) .site-head {
-    /* The same grid the viewer uses: the pane's content box, then the picture column (the default frame shape), then the gap. */
-    --pane-pad: clamp(18px, 5vw, 32px);
-    --pane-in: calc(min(var(--wrap), 100vw) - 2 * var(--pane-pad));
-    --col-pic: clamp(min(380px, var(--pane-in) - 276px), calc((100dvh - 8px - 4rem - 56px - env(safe-area-inset-bottom, 0px)) * 1.3333), var(--pane-in) - 276px);
-    position: absolute; inset: 0 8px auto calc((100vw - min(var(--wrap), 100vw)) / 2 + var(--pane-pad) + var(--col-pic) + 16px);
-    z-index: 50; min-height: 44px; background: none; border: 0;
-  }
-  .site-head .site-head-in { display: flex; align-items: center; justify-content: space-between; height: 44px; padding: 0; gap: 8px; max-width: none; }
+  /* Sideways the site header runs full width across both columns, logo at the left edge and menu button at the right, 56px tall; the two columns start below it. */
+  body:has(.pane.viewer:not([hidden])) .site-head { position: relative; z-index: 50; }
+  .site-head .site-head-in { display: flex; align-items: center; justify-content: space-between; height: 55px; padding: 0 var(--gutter); gap: 8px; max-width: none; }
   .site-head .brand-name { display: inline; font-size: 1rem; }
   .site-head .gh-link, .site-head .head-actions .btn { display: none; }
   .site-head .head-actions { display: flex; }
   .site-head .menu-btn { display: inline-flex; }
   .site-head .site-nav { display: none; position: fixed; top: 56px; left: 0; right: 0; flex-direction: column; align-items: stretch; gap: 0; max-height: calc(100dvh - 60px); overflow-y: auto; padding: 4px var(--gutter) 12px; background: var(--bg); border-bottom: 1px solid var(--line); box-shadow: var(--shadow-btn); }
   .site-head .site-nav.open { display: flex; }
+  /* Two columns in the open menu (main links left, For companies right) so all 7 show without scrolling; the same grid brand.css gives a short phone, here for every sideways viewport this block covers. */
+  body .site-head .site-nav.open { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: repeat(7, 44px); grid-auto-flow: column; column-gap: 32px; padding-block: 4px; }
+  body .site-head .site-nav.open a { display: flex; align-items: center; padding-block: 0; min-height: 44px; box-sizing: border-box; }
+  body .site-head .site-nav.open .nav-group, body .site-head .site-nav.open .nav-group ~ a { grid-column: 2; }
+  body .site-head .site-nav.open .nav-group { padding-block: 0; }
   .site-head .site-nav .nav-extra, .site-head .site-nav .nav-home { display: block; }
   .site-head .site-nav a { padding: 12px 4px; border-radius: 0; border-bottom: 1px solid var(--line); }
   .pane.viewer .viewer-head { min-block-size: 44px; }
@@ -606,7 +612,7 @@ ul.plain code { color: var(--text); font-size: 0.88em; word-break: break-all; }
   .pane.viewer { padding-block-start: 4px; }
   .pane.viewer:not([hidden]) {
     --cap-h: 4rem;
-    --stage-h: calc(100dvh - 8px - var(--cap-h) - 56px - env(safe-area-inset-bottom, 0px));
+    --stage-h: calc(100dvh - 8px - var(--cap-h) - 56px - var(--head-h) - env(safe-area-inset-bottom, 0px));
     display: grid; column-gap: 16px; align-content: start;
     grid-template-columns: minmax(0, clamp(min(380px, 100% - 276px), calc(var(--stage-h) * var(--pic-ratio)), calc(100% - 276px))) minmax(260px, 1fr);
   }
@@ -620,7 +626,7 @@ ul.plain code { color: var(--text); font-size: 0.88em; word-break: break-all; }
   .pane.viewer .pic-controls { margin-block-start: 6px; }
   .pane.viewer .stage-caption + .pic-controls { margin-block-start: 10px; }
   .pane.viewer .slice-bar::before { display: none; }
-  .pane.viewer > .viewer-head { order: -3; margin: 48px 0 2px; }
+  .pane.viewer > .viewer-head { order: -3; margin: 0 0 2px; }
   .pane.viewer .viewer-head h2 { font-size: 1.0625rem; }
   .pane.viewer .stage-tools { order: -1; margin-block-start: 2px; }
   .pane.viewer > .outline-tools { order: -1; margin-block: 4px 0; }
@@ -630,7 +636,7 @@ ul.plain code { color: var(--text); font-size: 0.88em; word-break: break-all; }
   .pane.viewer .name-tip { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .pane.viewer > .finding { order: 0; }
   .pane.viewer .viewer-foot { margin-block: 0 2px; }
-  .pane.viewer > .adjust, .pane.viewer > .what, .pane.viewer > .about-sample, .pane.viewer > .next-step { order: 2; }
+  .pane.viewer > .adjust, .pane.viewer > .about-sample, .pane.viewer > .next-step { order: 2; }
   .pane.viewer .footnote { order: 10; }
   .part-row { scroll-margin-block: 1rem; }
 }
@@ -657,13 +663,13 @@ ul.plain code { color: var(--text); font-size: 0.88em; word-break: break-all; }
 .next-step .btn.quiet { background: transparent; border: 2px solid var(--primary); color: var(--primary-dark); }
 .next-step .btn.quiet:hover { background: var(--primary-soft); }
 .card.next-step { background: transparent; box-shadow: none; }
-.part-row[aria-pressed="true"] .part-about { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.45); }
+.part-row[aria-pressed="true"] .part-about { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--white-a45); }
 .home-btn { display: none; align-items: center; min-block-size: 44px; padding-inline: 14px; border: 2px solid var(--ctl-edge); border-radius: var(--r-sm); background: var(--card); color: var(--primary-dark); font-weight: 600; text-decoration: none; }
 .home-btn:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
 @media (orientation: landscape) and (max-height: 500px), (orientation: landscape) and (max-height: 720px) and (hover: none) and (pointer: coarse) {
   .pane.viewer .viewer-head { display: flex; align-items: center; gap: 12px; }
   .pane.viewer:not([hidden]) { --stage-h: calc(100dvh - 8px - var(--cap-h) - 112px - env(safe-area-inset-bottom, 0px)); }
-  .pane.viewer .pic-pin { padding-block-end: calc(12px + env(safe-area-inset-bottom, 0px)); }
+  .pane.viewer .pic-pin { padding-block-end: calc(16px + env(safe-area-inset-bottom, 0px)); }
   .pane.viewer .pic-controls .hint-chip { font-size: 0.875rem; line-height: 1.25; }
 }
 @media (max-width: 767px) { .pane.viewer .slice-bar::before { display: none; } }
@@ -674,16 +680,15 @@ ul.plain code { color: var(--text); font-size: 0.88em; word-break: break-all; }
   .pane.viewer .pic-controls .hint-chip { display: none; }
   .pane.viewer .hint-side { display: block; }
   .pane.viewer:not([hidden]) { --stage-h: calc(100dvh - 8px - var(--cap-h) - 68px - env(safe-area-inset-bottom, 0px)); }
-  .pane.viewer .pic-pin { padding-block-end: calc(12px + env(safe-area-inset-bottom, 0px)); }
+  .pane.viewer .pic-pin { padding-block-end: calc(16px + env(safe-area-inset-bottom, 0px)); }
 }
 
-/* "Open a different scan" looks like the header's "Open your scan": the small outlined button. */
-.back-link, #start-over {
+/* The header's "Open your scan" is the small outlined button; the viewer's back link stays a quiet text link. */
+#start-over {
   min-block-size: 44px; padding: 8px 16px; border: 1px solid var(--btn-edge); border-radius: var(--r-sm); background: var(--card);
   color: var(--ink); font-size: 0.9375rem; font-weight: 600; text-decoration: none; box-shadow: var(--shadow-btn);
 }
-.back-link::before { display: none; }
-.back-link:hover, #start-over:hover { color: var(--primary-dark); border-color: var(--primary); background: var(--card); }
+#start-over:hover { color: var(--primary-dark); border-color: var(--primary); background: var(--card); }
 
 /* Support links in the viewer: a plain 44px tap target, not a button. */
 .next-step .support-link, .site-foot a[href="support.html"] { display: inline-flex; align-items: center; min-height: 44px; }
@@ -700,3 +705,12 @@ ul.plain code { color: var(--text); font-size: 0.88em; word-break: break-all; }
 .part-row.rib-group[aria-expanded="true"]::after { transform: rotate(135deg); }
 .slice-bar .btn.step-prev, .slice-bar .btn.step-next { background: var(--card); border: 2px solid var(--primary); color: var(--primary-dark); }
 .slice-bar .btn.step-prev:hover, .slice-bar .btn.step-next:hover { background: var(--primary-soft); }
+
+.ask-doctor { margin: 0 0 14px; color: var(--text-2); }
+.ask-doctor summary { cursor: pointer; font-weight: 600; padding: 6px 0; min-height: 44px; display: list-item; }
+.ask-doctor li { margin-block-end: 6px; }
+@media print {
+  body:has(.ask-doctor[open]) > :not(main), body:has(.ask-doctor[open]) main > :not(.pane.viewer) { display: none; }
+  .pane.viewer > :not(.ask-doctor) { display: none; }
+  .ask-doctor #ask-print { display: none; }
+}

@@ -17,23 +17,27 @@ root.classList.add('install-hint-' + hint());
 function setHidden(hidden) { buttons().forEach((b) => { b.hidden = hidden; }); }
 
 let deferred = null;
+const life = new AbortController();
+addEventListener('pagehide', (e) => { if (!e.persisted) life.abort(); });
 if (standalone()) root.classList.add('is-standalone');
 
 addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   deferred = e;
   if (!standalone()) setHidden(false);
-});
-addEventListener('appinstalled', () => { deferred = null; setHidden(true); });
+}, { signal: life.signal });
+addEventListener('appinstalled', () => { deferred = null; setHidden(true); }, { signal: life.signal });
 
-document.addEventListener('click', (e) => {
+const onInstallClick = (e) => {
   const b = e.target.closest && e.target.closest('#install-app, [data-install-app]');
   if (!b || !deferred) return;
   const ev = deferred;
   deferred = null;
   ev.prompt();
   ev.userChoice.finally(() => setHidden(true));
-});
+};
+document.addEventListener('click', onInstallClick);
+addEventListener('pagehide', (e) => { if (!e.persisted) document.removeEventListener('click', onInstallClick); });
 
 // A new version takes over by itself (sw.js skips waiting). A page opened a moment ago reloads once so
 // it and its styles come from the same version; a page in use (an open scan) is never reloaded.

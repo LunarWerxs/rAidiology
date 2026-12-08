@@ -411,6 +411,7 @@ function clearReading() {
   state.reading = null;
   state.readingSeries = -1;
   state.outlines = new Map();
+  state.measures = new Map();
   state.pointedAt = -1;
   state.chosen = -1;
   state.listChosen = -1;
@@ -495,7 +496,7 @@ async function attachFile(file) {
     readingProblem(String(err && err.message ? err.message : err));
     return;
   }
-  const { seriesIndex, outlines } = await attachReading(doc, series);
+  const { seriesIndex, outlines, measures } = await attachReading(doc, series);
   if (state.series !== series) return;            // another scan was opened while this was read
   if (seriesIndex < 0) {
     readingProblem('That outline file belongs to a different scan. Open the one it was made from, or choose another file.');
@@ -504,6 +505,7 @@ async function attachFile(file) {
   state.reading = doc;
   state.readingSeries = seriesIndex;
   state.outlines = outlines;
+  state.measures = measures;
   state.palette = buildPalette(doc, outlines);
   state.showMarks = true;
   el('finding').dataset.sig = '';
@@ -897,6 +899,47 @@ function overlayOutlines(canvas, view, paths, dpr) {
   }
   ctx.restore();
   return [...drawn].sort((a, b) => a - b);
+}
+
+/** Draw a film's measurements (endplate lines, corner points, value labels) in the picture's own pixels.
+ * Provisional Genant grades are never drawn; the label says what this is and is not. */
+function overlayMeasure(canvas, view, m, dpr) {
+  if (!m) return;
+  const ctx = canvas.getContext('2d');
+  const { x0, y0, fit } = view;
+  const X = (p) => x0 + p[0] * fit;
+  const Y = (p) => y0 + p[1] * fit;
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (const [w, c] of [[4.5 * dpr, '#06142e'], [2 * dpr, '#ffd23f']]) {
+    ctx.lineWidth = w;
+    ctx.strokeStyle = c;
+    ctx.beginPath();
+    for (const l of m.lines) { ctx.moveTo(X(l.from), Y(l.from)); ctx.lineTo(X(l.to), Y(l.to)); }
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#fff';
+  for (const p of m.points || []) { ctx.beginPath(); ctx.arc(X(p), Y(p), 2.5 * dpr, 0, Math.PI * 2); ctx.fill(); }
+  const size = Math.max(11, Math.min(18, view.cw ? view.cw / 40 : 14)) * dpr;
+  ctx.font = `600 ${size}px system-ui, sans-serif`;
+  ctx.textBaseline = 'middle';
+  const lab = (text, ax, ay, right) => {
+    const w = ctx.measureText(text).width;
+    const x = right ? ax : ax - w / 2;
+    ctx.fillStyle = 'rgba(6,20,46,0.82)';
+    ctx.fillRect(x - 4 * dpr, ay - size * 0.8, w + 8 * dpr, size * 1.6);
+    ctx.fillStyle = '#ffd23f';
+    ctx.fillText(text, x, ay);
+  };
+  const [lordosis, ...levels] = m.labels;
+  if (lordosis) lab(lordosis.text, X(lordosis.at) - ctx.measureText(lordosis.text).width - 30 * dpr, Y(lordosis.at), true);
+  for (const l of levels) {
+    if (l.side === 'left') lab(l.text, X(l.at) - ctx.measureText(l.text).width - 30 * dpr, Y(l.at), true);
+    else lab(l.text, X(l.at) + 22 * dpr, Y(l.at), true);
+  }
+  lab('Not a medical device. Measured on the model points; Genant grades not shown.',
+    canvas.width / 2, canvas.height - size, false);
+  ctx.restore();
 }
 
 /** Under the picture: the names of the outlined parts, when there is a reading of this series. */
@@ -1339,6 +1382,7 @@ function draw() {
     const { fit } = view;
     state.view = { ...view, dpr };
     const drawn = overlayOutlines(canvas, view, outlinesForSlice(), dpr);
+    if (state.current === state.readingSeries && state.showMarks) overlayMeasure(canvas, view, state.measures.get(state.slice), dpr);
     describeImage(el('finding'), drawn);
     describeView(s.info);
     // Which picture, and nothing else. The brightness and contrast numbers and the sort order were
@@ -1449,13 +1493,13 @@ function describeView(info) {
     const axes = [across.axis, down.axis].sort().join('');
     if (axes === '01') {
       parts.push(across.away === SIDES[0][0] && down.away === 'front'
-        ? 'This slice cuts across the body, and you\'re looking up at it from the feet.'
-        : 'This slice cuts across the body.');
+        ? 'This slice cuts across the body, and you\'re looking up at it from the feet. The Slice slider steps up or down the body.'
+        : 'This slice cuts across the body. The Slice slider steps up or down the body.');
     } else if (axes === '02') {
       const facing = across.axis !== 0 ? '' : across.away === SIDES[0][0] ? ', seen from the front' : ', seen from behind';
-      parts.push(`This slice runs from side to side through the body${facing}.`);
+      parts.push(`This slice runs from side to side through the body${facing}. The Slice slider steps from front to back.`);
     } else {
-      parts.push('This slice runs from front to back through the body, seen from the side.');
+      parts.push('This slice runs from front to back through the body, seen from the side. The Slice slider steps from one side of the body to the other.');
     }
     parts.push('The labels at the edges say which side is which.');
   }
@@ -1647,8 +1691,8 @@ function wireIntake() {
   // It is said twice, beside the button that triggers the question and in the step-by-step help: a
   // visitor who met the browser's question without having opened the help had been told nothing.
   const asks = viewPicker
-    ? 'Your browser will ask first. Saying yes only lets this page read the files, here on this device.'
-    : 'Your browser may ask "Upload files to this site?". That\'s its own wording for letting a page read the files. Nothing is sent: you can switch your Wi-Fi off first, and it still works.';
+    ? 'Your browser will ask first. Saying yes only lets this page read the files, here on this device. Turn off your Wi-Fi first if you want proof.'
+    : 'Your browser may ask "Upload files to this site?". That\'s its own wording for letting a page read the files. Nothing is sent. Turn off your Wi-Fi first if you want proof.';
   // The numbered step is a step of its own, after the window in step 3, so it says the question in full.
   const step = viewPicker
     ? 'Your browser will ask whether this page may read the files. Say yes. They stay on this computer.'
@@ -1764,6 +1808,13 @@ function wireIntake() {
     el('intake').scrollIntoView({ block: 'start' });
   };
   el('start-over').addEventListener('click', startOver);
+  // The list for the doctor names the picture on screen, so the visitor can point to it; it says nothing about what it shows.
+  const askWhere = () => {
+    const u = el('slice').closest('label').querySelector('.lbl').textContent.toLowerCase();
+    el('ask-where').textContent = `I was looking at ${u} ${state.slice + 1} of ${Number(el('slice').max) + 1}.`;
+  };
+  el('ask-doctor').addEventListener('toggle', askWhere);
+  el('ask-print').addEventListener('click', () => { askWhere(); window.print(); });
   el('back').addEventListener('click', () => {
     if (state.series.length <= 1) { startOver(); return; }
     state.current = null;

@@ -16,14 +16,23 @@ Tables: `models` and `model_fields` (every `Models/*/meta.json` and `work/eval/*
 `grader.json` beside it), `queues` and `queue_lines`, `ideas` and `bars` (docs/efficiency/README.md:
 the table rows, and the written-before-any-code sections), `register` (docs/DISTRUST.md),
 `comparators` (docs/VS_DOCTORS.md), `datasets` (LICENSING.md, with a cached count of files and
-bytes on disk for each folder it names), `audits` (the audit and swarm indexes), `meta` (when it ran,
-at which commit, how many rows).
+bytes on disk for each folder it names), `audits` (the audit and swarm indexes), `idea_register` and
+`idea_categories` (`records/ideas/`), `incidents` (`records/incidents/`), `curve_runs` and
+`curve_points` (`records/curves/`), `case_sets`, `case_set_runs` and `case_rows` (`records/cases/`),
+`insights` (`records/insights/`, when that file exists), `meta` (when it ran, at which commit, how
+many rows).
 
 Walking the dataset folders is the slow part, so their counts are cached in `work/records_disk.json`
 by the folder's own modification time; `sync --disk` walks them all again. Nothing here writes
 LICENSING.md, reads a secret, or touches a drive other than D: and E:.
 
-Usage: python core/records.py sync [--queue NAME] [--disk]
+`sync --db-only` rebuilds `work/records.db` from what `records/` already holds and the documents,
+and copies nothing under `records/`, so the gzip copies and the queue index stay byte-identical. A
+`work/ledger.db` older than a `ledger/*.jsonl` file is rebuilt first with `core/ledger.py`'s own
+`database()`, as the full `sync` does. That reads the reported numbers in `final_eval.jsonl` too, never a
+test label or prediction file.
+
+Usage: python core/records.py sync [--queue NAME] [--disk] [--db-only]
        python core/records.py status
        python core/records.py query "<SQL>" [--all]
        python core/records.py selftest             (its promises, checked in a throwaway folder)
@@ -40,9 +49,11 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT =os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from core.crainium import read_doc  # noqa: E402
 from core import paths  # noqa: E402
 
 RECORDS = os.path.join(ROOT, "records")
@@ -58,7 +69,6 @@ AUDIT_MAX = 1 << 20          # an audit file bigger than this is indexed, not co
 HSWARM_MAX = 2 << 20
 STAMP = re.compile(r"\b(\d\d:\d\d:\d\d)\b")
 ROW_SEP = re.compile(r"^\|[\s:|-]+\|\s*$")
-IDEA_AT = re.compile(r"\(idea (\d+)|\bidea (\d+):")
 WRITTEN = re.compile(r"written (?:(\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?|(\d\d:\d\d))")
 LIST_ITEM = re.compile(r"^( *)(?:[-*]|\d+\.) \*\*")
 FULL_STAMP = re.compile(r"written (\d{4}-\d\d-\d\d)")
@@ -73,7 +83,10 @@ OUTCOME = re.compile(r"\b(?:NOT KEPT|KEPT|DROPPED|NOT CONFIRMED|CONFIRMED|BETTER
                      r"NOT WORSE)\b|(?i:gate passed)")
 FOLDER = re.compile(r"(?:Datasets/public|archive)/([\w.\-]+)")
 TABLES = ("models", "model_fields", "queues", "queue_lines", "ideas", "bars", "register",
-          "comparators", "datasets", "audits", "meta")
+          "comparators", "datasets", "audits", "idea_register", "idea_categories", "incidents",
+          "curve_runs", "curve_points", "case_sets", "case_set_runs", "case_rows", "insights", "meta")
+DENIED = ("test", "look", "lungx", "final", "holdout")   # names this repository never opens
+LEDGER_READ = ("final_eval.jsonl",)   # denied by name, but the ledger's own database() reads its reported numbers
 SCHEMA = """
 CREATE TABLE models (path TEXT, area TEXT, kind TEXT, version TEXT, has_grader INTEGER);
 CREATE TABLE model_fields (path TEXT, key TEXT, value TEXT);
@@ -92,6 +105,31 @@ CREATE TABLE audits (source TEXT, path TEXT, sha256 TEXT, bytes INTEGER, label T
   tasks INTEGER);
 CREATE TABLE meta (key TEXT, value TEXT);
 CREATE INDEX queue_lines_q ON queue_lines (queue, line_no);
+CREATE TABLE idea_register (id INTEGER, title TEXT, modality TEXT, line TEXT, moonshot INTEGER,
+  predicted_point REAL, predicted_lo REAL, predicted_hi REAL, predicted_chance REAL, predicted_metric TEXT,
+  predicted_unit TEXT, verdict TEXT, result_value REAL, result_lo REAL, result_hi REAL, result_text TEXT,
+  stage_reached TEXT, card_s REAL, source TEXT);
+CREATE TABLE idea_categories (id INTEGER, category TEXT);
+CREATE TABLE incidents (signature TEXT, cause TEXT, count INTEGER, first_at TEXT, last_at TEXT,
+  minutes_lost REAL, example TEXT, sources TEXT);
+CREATE TABLE curve_runs (curve_id TEXT, kind TEXT, run TEXT, version TEXT, fold INTEGER, at TEXT, source TEXT);
+CREATE TABLE curve_points (curve_id TEXT, series TEXT, x REAL, y REAL);
+CREATE TABLE case_sets (set_name TEXT, runs INTEGER, cases INTEGER, hard INTEGER, flipping INTEGER);
+CREATE TABLE case_set_runs (set_name TEXT, run TEXT, mean_error REAL);
+CREATE TABLE case_rows (set_name TEXT, kind TEXT, case_id TEXT, label REAL, runs INTEGER, mean_error REAL,
+  last_error REAL, first_run TEXT, last_run TEXT);
+CREATE TABLE insights (id TEXT, created TEXT, category TEXT, modality TEXT, kind TEXT, title TEXT,
+  statement TEXT, confidence TEXT, action_kind TEXT, action_text TEXT, status TEXT, row_json TEXT);
+CREATE INDEX idea_register_id ON idea_register (id);
+CREATE INDEX idea_categories_cat ON idea_categories (category, id);
+CREATE INDEX incidents_cause ON incidents (cause, count);
+CREATE INDEX curve_runs_curve ON curve_runs (curve_id, run);
+CREATE INDEX curve_points_series ON curve_points (curve_id, series, x);
+CREATE INDEX case_set_runs_set ON case_set_runs (set_name, run);
+CREATE INDEX case_rows_case ON case_rows (set_name, case_id);
+CREATE INDEX case_rows_error ON case_rows (set_name, mean_error);
+CREATE INDEX insights_id ON insights (id);
+CREATE INDEX insights_status ON insights (category, status);
 """
 
 
@@ -442,7 +480,97 @@ def folders_roots(_folders):
     return _ROOTS
 
 
-# ---- the database ------------------------------------------------------------------------------
+# ---- ideas, incidents, curves, cases and insights ----------------------------------------------
+
+def denied(name):
+    """True for a name the held-out rule forbids opening, whatever folder it sits in."""
+    return any(w in name.lower() for w in DENIED)
+
+
+def cell(v):
+    """A value SQLite stores as it is; a list or a dict becomes JSON text."""
+    return json.dumps(v, sort_keys=True, ensure_ascii=False) if isinstance(v, (dict, list)) else v
+
+
+def idea_rows(path):
+    rows = []
+    for r in read_jsonl(path):
+        p, res = r.get("predicted") or {}, r.get("result") or {}
+        rows.append(tuple(cell(v) for v in (
+            r.get("id"), r.get("title"), r.get("modality"), r.get("line"), int(bool(r.get("moonshot"))),
+            p.get("point"), p.get("lo"), p.get("hi"), p.get("chance"), p.get("metric"), p.get("unit"),
+            r.get("verdict"), res.get("value"), res.get("lo"), res.get("hi"), res.get("text"),
+            r.get("stage_reached"), r.get("card_s"), r.get("source"))))
+    return rows
+
+
+def category_rows(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    return [(idea, c) for idea, cats in data.items() for c in cats]
+
+
+def incident_rows(path):
+    rows = []
+    for r in read_jsonl(path):
+        ex = r.get("example")
+        rows.append((r.get("signature"), r.get("cause"), r.get("count"), r.get("first_at"), r.get("last_at"),
+                     r.get("minutes_lost"), "\n".join(ex) if isinstance(ex, list) else ex,
+                     json.dumps(r.get("sources") or [], ensure_ascii=False)))
+    return rows
+
+
+def curve_rows(folder):
+    """Every run of every curve, and each point of each series. A file is named <curve_id>.jsonl.gz."""
+    runs, points = [], []
+    for fn in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if not fn.endswith(".jsonl.gz") or denied(fn):
+            continue
+        cid = fn[:-len(".jsonl.gz")]
+        with gzip.open(os.path.join(folder, fn), "rt", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                runs.append((cid, r.get("kind"), r.get("run"), cell(r.get("version")), r.get("fold"),
+                             r.get("at"), cell(r.get("source"))))
+                points += [(cid, s, x, y) for s, pts in (r.get("series") or {}).items() for x, y in pts]
+    return runs, points
+
+
+def case_tables(folder):
+    """(sets, set runs, case rows) from summary.json and one <set>.jsonl per set. A set whose name is
+    denied is summarised but its rows are never opened."""
+    path = os.path.join(folder, "summary.json")
+    if not os.path.exists(path):
+        return [], [], []
+    with open(path, encoding="utf-8") as f:
+        summary = json.load(f)
+    sets, set_runs, cases = [], [], []
+    for name, s in sorted(summary.items()):
+        sets.append((name, s.get("runs"), s.get("cases"), s.get("hard"), s.get("flipping")))
+        set_runs += [(name, run, err) for run, err in sorted((s.get("per_run") or {}).items())]
+        set_path = os.path.join(folder, name + ".jsonl")
+        if not denied(name) and os.path.exists(set_path):
+            cases += [(name, r.get("kind"), r.get("case"), r.get("label"), r.get("runs"), r.get("mean_error"),
+                       r.get("last_error"), r.get("first_run"), r.get("last_run"))
+                      for r in read_jsonl(set_path)]
+    return sets, set_runs, cases
+
+
+def insight_rows(path):
+    rows = []
+    for r in read_jsonl(path):
+        a = r.get("action") or {}
+        rows.append((r.get("id"), r.get("created"), r.get("category"), r.get("modality"), r.get("kind"),
+                     r.get("title"), r.get("statement"), r.get("confidence"), a.get("kind"), a.get("text"),
+                     r.get("status"), json.dumps(r, sort_keys=True, ensure_ascii=False)))
+    return rows
+
+
+# ---- the database------------------------------------------------------------------------------
 
 def scalars(path):
     try:
@@ -488,12 +616,13 @@ def git_head(cwd):
 
 
 def build_db(db, records, repo, models, eval_dir, ledger_db=None, cache_path=DISK_CACHE,
-             disk=False, disk_roots=None, head=""):
+             disk=False, disk_roots=None, head="", docs=None):
     """Rebuild every table from the committed copies and the repository's documents."""
     global _ROOTS
     if disk_roots is not None:
         _ROOTS = list(disk_roots)
     os.makedirs(os.path.dirname(db), exist_ok=True)
+    final, db = db, db + ".tmp"        # built beside and swapped in when complete: a cut-short build keeps the old one
     if os.path.exists(db):
         os.remove(db)
     con = sqlite3.connect(db)
@@ -523,11 +652,13 @@ def build_db(db, records, repo, models, eval_dir, ledger_db=None, cache_path=DIS
                     lines.append((q["name"], n, s.group(1) if s else "", ln))
     put("queue_lines", lines)
 
-    readme = read_text(os.path.join(repo, "tools", "efficiency", "README.md"))
+    def held(rel):    # the CrAInium's copy; a test passes its own texts as docs
+        return docs[rel] if docs is not None else read_doc(rel)
+    readme = held("docs/efficiency/README.md")
     put("ideas", parse_ideas(readme))
     put("bars", parse_bars(readme))
-    put("register", parse_register(read_text(os.path.join(repo, "tools", "DISTRUST.md"))))
-    put("comparators", parse_comparators(read_text(os.path.join(repo, "tools", "VS_DOCTORS.md"))))
+    put("register", parse_register(held("docs/DISTRUST.md")))
+    put("comparators", parse_comparators(held("docs/VS_DOCTORS.md")))
 
     ds = parse_datasets(read_text(os.path.join(repo, "LICENSING.md")))
     counts = disk_count({r[7] for r in ds if r[7]}, cache_path, force=disk)
@@ -540,11 +671,32 @@ def build_db(db, records, repo, models, eval_dir, ledger_db=None, cache_path=DIS
                for r in read_jsonl(os.path.join(records, "hswarm", "index.jsonl"))]
     put("audits", audits)
 
+    ideas_dir = os.path.join(records, "ideas")
+    put("idea_register", idea_rows(os.path.join(ideas_dir, "ideas.jsonl")))
+    put("idea_categories", category_rows(os.path.join(ideas_dir, "categories.json")))
+    put("incidents", incident_rows(os.path.join(records, "incidents", "incidents.jsonl")))
+    curve_runs, curve_points = curve_rows(os.path.join(records, "curves"))
+    put("curve_runs", curve_runs)
+    put("curve_points", curve_points)
+    sets, set_runs, cases = case_tables(os.path.join(records, "cases"))
+    put("case_sets", sets)
+    put("case_set_runs", set_runs)
+    put("case_rows", cases)
+    put("insights", insight_rows(os.path.join(records, "insights", "insights.jsonl")))
+
     counts = {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in TABLES if t != "meta"}
     put("meta", [("synced", datetime.datetime.now().isoformat(timespec="seconds")), ("head", head)]
         + [("rows." + t, str(n)) for t, n in counts.items()])
     con.commit()
     con.close()
+    for attempt in range(40):          # Windows refuses the swap while another process has the file open
+        try:
+            os.replace(db, final)
+            break
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.5)
     return counts
 
 
@@ -563,8 +715,30 @@ def stale_queues(work, records):
     return sorted(stale)
 
 
+def ledger_stale(ledger_dir, db):
+    """True when work/ledger.db is older than a ledger file it is built from. Denied names are skipped
+    before any file is touched."""
+    if not os.path.exists(db):
+        return True
+    if not os.path.isdir(ledger_dir):
+        return False
+    stamps = [os.path.getmtime(os.path.join(ledger_dir, n)) for n in os.listdir(ledger_dir)
+              if n.endswith(".jsonl") and (n in LEDGER_READ or not denied(n))]
+    return any(s > os.path.getmtime(db) for s in stamps)
+
+
 def cmd_sync(args):
     work = paths.WORK
+    if args.db_only:
+        from core import ledger
+        if ledger_stale(ledger.DIR, ledger.DB):
+            ledger.database().close()
+            print("work/ledger.db was older than ledger/*.jsonl: rebuilt")
+        counts = build_db(DB, RECORDS, ROOT, MODELS, os.path.join(work, "eval"), ledger.DB,
+                          disk=args.disk, head=git_head(ROOT))
+        print("records.db rebuilt, nothing under records/ written; " +
+              ", ".join(f"{t} {c}" for t, c in counts.items()))
+        return 0
     if args.queue:
         done = sync_queues(work, RECORDS, only=args.queue)
         print(f"queue copies: {', '.join(done) or 'none found for ' + args.queue}")
@@ -614,6 +788,7 @@ def selftest():
     """Everything built from small fixtures in a throwaway folder; nothing outside it is touched."""
     global _ROOTS
     with tempfile.TemporaryDirectory() as tmp:
+        fake_docs = {}    # the CrAInium docs the build reads, passed to build_db as docs=
         def w(rel, text):
             p = os.path.join(tmp, rel)
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -629,7 +804,7 @@ def selftest():
         w("work/eval/chest/v1/meta.json", json.dumps({"version": "v1", "auroc": 0.9, "nested": {"a": 1}}))
         w("work/eval/chest/v1/grader.json", json.dumps({"kappa": 0.5}))
         w("Models/spine/meta.json", json.dumps({"version": "v3"}))
-        w("repo/tools/efficiency/README.md",
+        fake_docs["docs/efficiency/README.md"] = (
           "# Ideas\n\n| # | Idea | Why | Cost | Status |\n|---|---|---|---|---|\n"
           "| 1 | **Soup** | merge | minutes | **WORSE, closed** (22:22) |\n\n"
           "### Soup the nets (idea 1, written 2026-10-04 21:48, before any code)\nThe bar.\n\n"
@@ -643,10 +818,10 @@ def selftest():
           "- **Bar for `tta_top`** (written 17:54, before any code): y\n"
           "3. **v104 (written 2026-10-03 13:05, before it ran): inverted pictures and gamma**, z\n\n"
           "## Next\n")
-        w("repo/tools/DISTRUST.md",
+        fake_docs["docs/DISTRUST.md"] = (
           "# Register\n\n| # | What | Rests | Load | Last | How | Verdict | Fix |\n|---|---|---|---|---|---|---|---|\n"
           "| 1 | labels | grader | 1 | 2026-10-04 | read | **WRONG** three ways | idea 21 |\n")
-        w("repo/tools/VS_DOCTORS.md",
+        fake_docs["docs/VS_DOCTORS.md"] = (
           "## Spine\n\n| Measure | Ours | Bar | Source | Same? | Status |\n|---|---|---|---|---|---|\n"
           "| kappa | 0.78 | 0.51 | paper | yes | **beaten** |\n")
         w("repo/LICENSING.md",
@@ -666,10 +841,67 @@ def selftest():
         assert os.path.getmtime(os.path.join(rec, "queues", "queue7", "queue7.log.gz")) == before
         sync_audit(work, rec)
         sync_hswarm(os.path.join(tmp, "jobs"), rec)
+
+        def wgz(rel, text):
+            p = os.path.join(tmp, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(gz_bytes(text.encode("utf-8")))
+
+        def tree_hashes(root):
+            out = {}
+            for base, _dirs, names in os.walk(root):
+                for fn in names:
+                    with open(os.path.join(base, fn), "rb") as f:
+                        out[os.path.relpath(os.path.join(base, fn), root)] = sha256(f.read())
+            return out
+
+        w("records/ideas/ideas.jsonl",
+          json.dumps({"id": "1", "title": "Soup", "modality": "chest_xray", "line": None,
+                      "categories": ["ensembling"], "moonshot": False,
+                      "predicted": {"point": 0.5, "metric": "auroc", "unit": "x"},
+                      "verdict": "not_kept", "result": {"value": 0.42, "text": "WORSE"},
+                      "stage_reached": "bar", "card_s": 60.0, "source": {"readme_line": 3}}) + "\n"
+          + json.dumps({"id": "2", "title": "Spine", "modality": None, "line": "spine",
+                        "categories": ["pretraining", "data"], "moonshot": True, "predicted": {},
+                        "verdict": "kept", "result": {}, "stage_reached": None, "card_s": None,
+                        "source": {}}) + "\n")
+        w("records/ideas/categories.json", json.dumps({"1": ["ensembling"], "2": ["pretraining", "data"]}))
+        w("records/incidents/incidents.jsonl",
+          json.dumps({"signature": "nan label", "cause": "nan", "count": 2, "first_at": "2026-10-04T23:17:02",
+                      "last_at": "2026-10-05T01:00:00", "minutes_lost": 1.5, "example": ["  NaN label row"],
+                      "sources": ["work/audit/c.out"]}) + "\n"
+          + json.dumps({"signature": "other", "cause": "other", "count": 1, "first_at": "2026-10-01T21:09:09",
+                        "last_at": "2026-10-01T21:09:09", "minutes_lost": None, "example": ["x"],
+                        "sources": []}) + "\n")
+        wgz("records/curves/cbis.jsonl.gz",
+            json.dumps({"at": "2026-10-05T06:29:15", "fold": 0, "kind": "cbis", "run": "cbis fold 0",
+                        "version": "v1", "source": "queue7",
+                        "series": {"loss": [[1, 0.6], [2, 0.5]], "epoch_s": [[1, 32.0]]}}) + "\n"
+            + json.dumps({"at": "2026-10-05T07:29:15", "fold": 1, "kind": "cbis", "run": "cbis fold 1",
+                          "version": "v1", "source": "queue7",
+                          "series": {"loss": [[1, 0.7], [2, 0.6]], "epoch_s": [[1, 33.0]]}}) + "\n")
+        w("records/cases/summary.json",
+          json.dumps({"cbis": {"cases": 2, "flipping": 1, "hard": 1, "runs": 2, "set": "cbis",
+                               "per_run": {"cbis-v1": 0.4, "cbis-v2": 0.3}}}))
+        w("records/cases/cbis.jsonl",
+          json.dumps({"set": "cbis", "case": "P1:1", "kind": "hard", "label": 1.0, "runs": 2, "mean_error": 0.8,
+                      "last_error": 0.9, "first_run": "cbis-v1", "last_run": "cbis-v2"}) + "\n"
+          + json.dumps({"set": "cbis", "case": "P2:2", "kind": "flipping", "label": 0.0, "runs": 2,
+                        "mean_error": 0.2, "last_error": 0.1, "first_run": "cbis-v1",
+                        "last_run": "cbis-v2"}) + "\n")
+        w("records/insights/insights.jsonl",
+          json.dumps({"id": "INS-ensembling-soup", "created": "2026-10-14", "category": "ensembling",
+                      "modality": "chest_xray", "kind": "dead_end", "title": "Soup",
+                      "statement": "Averaging does not help.", "confidence": "high",
+                      "action": {"kind": "none", "text": "drop it"}, "status": "done"}) + "\n")
+        # --db-only is build_db alone: it must leave every byte under records/ as it found it.
+        before = tree_hashes(rec)
         counts = build_db(os.path.join(work, "records.db"), rec, os.path.join(tmp, "repo"),
                           os.path.join(tmp, "Models"), os.path.join(work, "eval"),
                           cache_path=os.path.join(work, "records_disk.json"), head="abc",
-                          disk_roots=[os.path.join(tmp, "Datasets", "public")])
+                          disk_roots=[os.path.join(tmp, "Datasets", "public")], docs=fake_docs)
+        assert tree_hashes(rec) == before, "the db-only build wrote under records/"
         assert counts["queues"] == 2 and counts["queue_lines"] == 4, counts
         assert counts["models"] == 2 and counts["ideas"] == 1 and counts["bars"] == 8, counts
         assert counts["register"] == 1 and counts["comparators"] == 1 and counts["datasets"] == 1, counts
@@ -697,6 +929,20 @@ def selftest():
         assert one("SELECT state FROM queues WHERE name='queue_speed3'") == "failed"
         assert one("SELECT last_stamp FROM queues WHERE name='queue7'") == "10:09:30"
         assert one("SELECT COUNT(*) FROM model_fields WHERE key='grader.kappa'") == 1
+        assert counts["idea_register"] == 2 and counts["idea_categories"] == 3, counts
+        assert counts["incidents"] == 2 and counts["curve_runs"] == 2 and counts["curve_points"] == 6, counts
+        assert counts["case_sets"] == 1 and counts["case_set_runs"] == 2 and counts["case_rows"] == 2, counts
+        assert counts["insights"] == 1, counts
+        assert one("SELECT verdict FROM idea_register WHERE id=1") == "not_kept"
+        assert one("SELECT moonshot FROM idea_register WHERE id=2") == 1
+        assert one("SELECT result_value FROM idea_register WHERE id=1") == 0.42
+        assert one("SELECT COUNT(*) FROM idea_categories WHERE category='data'") == 1
+        assert one("SELECT sources FROM incidents WHERE cause='nan'") == '["work/audit/c.out"]'
+        assert one("SELECT COUNT(*) FROM curve_points WHERE curve_id='cbis' AND series='loss'") == 4
+        assert one("SELECT source FROM curve_runs WHERE fold=1") == "queue7"
+        assert one("SELECT mean_error FROM case_rows WHERE case_id='P1:1'") == 0.8
+        assert one("SELECT action_text FROM insights") == "drop it"
+        assert one("SELECT value FROM meta WHERE key='rows.idea_register'") == "2"
         con.close()
         assert stale_queues(work, rec) == []
     _ROOTS = list(DATASET_DIRS)
@@ -710,6 +956,7 @@ def main():
     p = sub.add_parser("sync")
     p.add_argument("--queue")
     p.add_argument("--disk", action="store_true")
+    p.add_argument("--db-only", action="store_true", help="rebuild records.db only; write nothing under records/")
     sub.add_parser("status")
     p = sub.add_parser("query")
     p.add_argument("sql")

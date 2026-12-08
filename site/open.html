@@ -79,15 +79,16 @@
           <div class="drop" id="drop" tabindex="0" role="button" aria-describedby="drop-help">
             <svg viewBox="0 0 24 24" aria-hidden="true" class="drop-icon"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
             <strong>Drop your scan folder or ZIP here</strong>
-            <span id="drop-help">Or pick it with a button below.</span>
+            <span id="drop-help">Nothing is sent anywhere. Or pick it with a button below.</span>
             <div class="pickers">
               <button class="btn" type="button" id="pick-folder">Choose the disc or a folder</button>
               <button class="btn quiet" type="button" id="pick-zip">Choose a ZIP file</button>
             </div>
           </div>
           <p class="fine browser-asks">Your browser will ask first.
-            Saying yes only lets this page read the files, here on this device.</p>
-          <details class="help">
+            Saying yes only lets this page read the files, here on this device.
+            Some browsers word it "Upload files to this site". Nothing is uploaded. Turn off your Wi-Fi first if you want proof.</p>
+          <details class="help" open>
             <summary>Where's my scan? Here's how to find it</summary>
             <ol>
               <li>Put the hospital's CD or DVD in this computer. A phone can't read a disc.</li>
@@ -151,6 +152,7 @@
       <div class="viewer-head">
         <a class="home-btn" href="index.html">Home</a>
         <h2 id="viewer-h"></h2>
+        <p class="what" id="what" hidden></p>
       </div>
       <div class="stage-wrap">
       <div class="pic-pin">
@@ -194,7 +196,6 @@
           <button class="btn quiet small" type="button" id="reset-window">Reset brightness</button>
         </div>
       </details>
-      <p class="what" id="what" hidden></p>
       <details class="about-sample" id="sample-reading-about" hidden>
         <summary>About the sample CT</summary>
         <p class="fine" id="about-credit"></p>
@@ -203,9 +204,25 @@
         <p class="fine">Want outlines on your CT too? After a one-time setup, an AI assistant such as Claude or ChatGPT can add them on your computer.</p>
       </details>
       <div class="card next-step" id="sample-next" hidden>
+        <p class="fine own-scan"><strong>Your own scan needs a computer.</strong> Send yourself the address, <span class="addr">this page's address</span>, and open it there. Nothing is collected.</p>
+        <button class="btn quiet" type="button" id="send-link" hidden>Send myself the link</button>
+        <button class="btn quiet" type="button" id="copy-link">Copy the link</button>
         <a class="btn quiet" href="open.html">Open your own scan</a>
         <p class="fine">It's free because it runs on your device. <a class="text-link support-link" href="support.html">Support the research models</a></p>
       </div>
+      <details class="ask-doctor" id="ask-doctor">
+        <summary>Questions to ask your doctor about a scan</summary>
+        <p class="fine" id="ask-where"></p>
+        <ul>
+          <li>What was this scan looking for?</li>
+          <li>What did the radiologist's report say, and can you go through it with me?</li>
+          <li>Was anything compared with an earlier scan?</li>
+          <li>Is there anything to watch, and when should it be checked again?</li>
+          <li>Do I need another test or a visit to a specialist?</li>
+          <li>Who do I call if I have questions after today?</li>
+        </ul>
+        <button class="btn quiet small" type="button" id="ask-print">Print this list</button>
+      </details>
       <div class="footnote" id="viewer-footnote">
         <p class="fine caption" id="outline-caption" hidden>Outlines drawn by our CT organ outliner, a research model.</p>
         <p class="fine" id="viewer-credit" hidden></p>

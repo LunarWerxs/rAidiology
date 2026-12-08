@@ -1,0 +1,431 @@
+{
+ "attempt": 2,
+ "command": "nice -n 10 ~/.synthlab-venv/bin/python tools/synthlab2/lab2b.py all --attempt 2",
+ "sets": {
+  "set1": {
+   "seeds": [
+    500,
+    511
+   ],
+   "seconds": 87.56261777877808,
+   "cpm": {
+    "n": 7,
+    "matches": 5,
+    "share": 0.7142857142857143,
+    "rank": 0.8928571428571429,
+    "p": 0.006150793650793651,
+    "rows": [
+     {
+      "id": "172",
+      "real": "WIN",
+      "real_delta": 0.0192,
+      "synth": "WIN",
+      "synth_delta": 0.02170340765513497,
+      "lo": 0.017760394938343523,
+      "hi": 0.025774297642513454,
+      "match": true
+     },
+     {
+      "id": "136",
+      "real": "WIN",
+      "real_delta": 0.0128,
+      "synth": "WIN",
+      "synth_delta": 0.016019109338707083,
+      "lo": 0.012380707934452638,
+      "hi": 0.019637833877546865,
+      "match": true
+     },
+     {
+      "id": "193",
+      "real": "ZERO",
+      "real_delta": 0.0035,
+      "synth": "WIN",
+      "synth_delta": 0.003813304377809514,
+      "lo": 0.002715812958962699,
+      "hi": 0.005044173597840278,
+      "match": false
+     },
+     {
+      "id": "192",
+      "real": "ZERO",
+      "real_delta": 0.0011,
+      "synth": "WIN",
+      "synth_delta": 0.0017384577243946449,
+      "lo": 0.0003876838531584992,
+      "hi": 0.0029770586487410816,
+      "match": false
+     },
+     {
+      "id": "189",
+      "real": "ZERO",
+      "real_delta": -0.0002,
+      "synth": "ZERO",
+      "synth_delta": 0.0,
+      "lo": 0.0,
+      "hi": 0.0,
+      "match": true
+     },
+     {
+      "id": "185",
+      "real": "ZERO",
+      "real_delta": -0.003,
+      "synth": "ZERO",
+      "synth_delta": 0.0023380983710877177,
+      "lo": -0.0008062384071310119,
+      "hi": 0.005498221455550999,
+      "match": true
+     },
+     {
+      "id": "190",
+      "real": "LOSS",
+      "real_delta": -0.0287,
+      "synth": "LOSS",
+      "synth_delta": -0.011058231942138027,
+      "lo": -0.015731639628226417,
+      "hi": -0.00655593177533915,
+      "match": true
+     }
+    ]
+   },
+   "idea_196": {
+    "real": {
+     "delta": -18.32,
+     "lo": -26.42,
+     "hi": -9.03,
+     "cls": "LOSS"
+    },
+    "synth": {
+     "delta": -32.396831593892706,
+     "lo": -33.93327740237624,
+     "hi": -30.933123153101757,
+     "cls": "LOSS",
+     "n": 12
+    }
+   },
+   "baseline_cpm": 0.6857180295143044,
+   "chain_cpm": 0.7074214371694393,
+   "passes": false
+  },
+  "set2": {
+   "seeds": [
+    600,
+    611
+   ],
+   "seconds": 26.50129771232605,
+   "cpm": {
+    "n": 7,
+    "matches": 6,
+    "share": 0.8571428571428571,
+    "rank": 1.0,
+    "p": 0.0001984126984126984,
+    "rows": [
+     {
+      "id": "172",
+      "real": "WIN",
+      "real_delta": 0.0192,
+      "synth": "WIN",
+      "synth_delta": 0.02254302003295443,
+      "lo": 0.019149499006959347,
+      "hi": 0.026044435561652826,
+      "match": true
+     },
+     {
+      "id": "136",
+      "real": "WIN",
+      "real_delta": 0.0128,
+      "synth": "WIN",
+      "synth_delta": 0.018130975733030057,
+      "lo": 0.015197117899711484,
+      "hi": 0.021555927599097323,
+      "match": true
+     },
+     {
+      "id": "193",
+      "real": "ZERO",
+      "real_delta": 0.0035,
+      "synth": "WIN",
+      "synth_delta": 0.00436116916978066,
+      "lo": 0.0024877461740678308,
+      "hi": 0.0062791174719836656,
+      "match": false
+     },
+     {
+      "id": "192",
+      "real": "ZERO",
+      "real_delta": 0.0011,
+      "synth": "ZERO",
+      "synth_delta": 0.0011495157387764559,
+      "lo": -0.0006594261791410912,
+      "hi": 0.002886602494140099,
+      "match": true
+     },
+     {
+      "id": "189",
+      "real": "ZERO",
+      "real_delta": -0.0002,
+      "synth": "ZERO",
+      "synth_delta": 0.0,
+      "lo": 0.0,
+      "hi": 0.0,
+      "match": true
+     },
+     {
+      "id": "185",
+      "real": "ZERO",
+      "real_delta": -0.003,
+      "synth": "ZERO",
+      "synth_delta": -0.0010094211206106614,
+      "lo": -0.005316283264275856,
+      "hi": 0.002740347359637274,
+      "match": true
+     },
+     {
+      "id": "190",
+      "real": "LOSS",
+      "real_delta": -0.0287,
+      "synth": "LOSS",
+      "synth_delta": -0.010636802812782065,
+      "lo": -0.013963145293829455,
+      "hi": -0.0077808971808069624,
+      "match": true
+     }
+    ]
+   },
+   "idea_196": {
+    "real": {
+     "delta": -18.32,
+     "lo": -26.42,
+     "hi": -9.03,
+     "cls": "LOSS"
+    },
+    "synth": {
+     "delta": -33.24170181663064,
+     "lo": -36.43107270905681,
+     "hi": -30.53139406570468,
+     "cls": "LOSS",
+     "n": 12
+    }
+   },
+   "baseline_cpm": 0.693040299310978,
+   "chain_cpm": 0.7155833193439323,
+   "passes": true
+  },
+  "set3": {
+   "seeds": [
+    700,
+    711
+   ],
+   "seconds": 30.052674770355225,
+   "cpm": {
+    "n": 7,
+    "matches": 6,
+    "share": 0.8571428571428571,
+    "rank": 0.8928571428571429,
+    "p": 0.006150793650793651,
+    "rows": [
+     {
+      "id": "172",
+      "real": "WIN",
+      "real_delta": 0.0192,
+      "synth": "WIN",
+      "synth_delta": 0.022420654296134424,
+      "lo": 0.018186635547689633,
+      "hi": 0.026540467133857663,
+      "match": true
+     },
+     {
+      "id": "136",
+      "real": "WIN",
+      "real_delta": 0.0128,
+      "synth": "WIN",
+      "synth_delta": 0.01724959544706997,
+      "lo": 0.013139447370081938,
+      "hi": 0.021264154866672696,
+      "match": true
+     },
+     {
+      "id": "193",
+      "real": "ZERO",
+      "real_delta": 0.0035,
+      "synth": "WIN",
+      "synth_delta": 0.0034720642160244544,
+      "lo": 0.002054120712358398,
+      "hi": 0.004980708536941246,
+      "match": false
+     },
+     {
+      "id": "192",
+      "real": "ZERO",
+      "real_delta": 0.0011,
+      "synth": "ZERO",
+      "synth_delta": 0.0010495713701424714,
+      "lo": -0.00035924743942403284,
+      "hi": 0.002453839530000218,
+      "match": true
+     },
+     {
+      "id": "189",
+      "real": "ZERO",
+      "real_delta": -0.0002,
+      "synth": "ZERO",
+      "synth_delta": 0.0,
+      "lo": 0.0,
+      "hi": 0.0,
+      "match": true
+     },
+     {
+      "id": "185",
+      "real": "ZERO",
+      "real_delta": -0.003,
+      "synth": "ZERO",
+      "synth_delta": 0.002504925166104871,
+      "lo": -0.001597733616802591,
+      "hi": 0.00644616523653611,
+      "match": true
+     },
+     {
+      "id": "190",
+      "real": "LOSS",
+      "real_delta": -0.0287,
+      "synth": "LOSS",
+      "synth_delta": -0.008192848874081587,
+      "lo": -0.013125514758276849,
+      "hi": -0.0034827909810828577,
+      "match": true
+     }
+    ]
+   },
+   "idea_196": {
+    "real": {
+     "delta": -18.32,
+     "lo": -26.42,
+     "hi": -9.03,
+     "cls": "LOSS"
+    },
+    "synth": {
+     "delta": -32.40771080741259,
+     "lo": -34.42390235184383,
+     "hi": -30.177586011574974,
+     "cls": "LOSS",
+     "n": 12
+    }
+   },
+   "baseline_cpm": 0.6927857856066764,
+   "chain_cpm": 0.7152064399028109,
+   "passes": true
+  }
+ },
+ "held": {
+  "n": 4,
+  "matches": 3,
+  "share": 0.75,
+  "rank": -0.19999999999999998,
+  "p": 0.625,
+  "rows": [
+   {
+    "id": "76",
+    "real": "WIN",
+    "real_delta": 0.0108,
+    "synth": "ZERO",
+    "synth_delta": 0.002064876893615656,
+    "lo": -0.00018943376512029695,
+    "hi": 0.004240859337193214,
+    "match": false
+   },
+   {
+    "id": "83",
+    "real": "WIN",
+    "real_delta": 0.0047,
+    "synth": "WIN",
+    "synth_delta": 0.007359976708964652,
+    "lo": 0.0053616065927321235,
+    "hi": 0.009352246408766154,
+    "match": true
+   },
+   {
+    "id": "75",
+    "real": "ZERO",
+    "real_delta": 0.0025,
+    "synth": "ZERO",
+    "synth_delta": 0.0024404621132386203,
+    "lo": -4.377426967238165e-05,
+    "hi": 0.004895868835682472,
+    "match": true
+   },
+   {
+    "id": "82",
+    "real": "WIN",
+    "real_delta": 0.0061,
+    "synth": "WIN",
+    "synth_delta": 0.009383972677416095,
+    "lo": 0.006597681365467958,
+    "hi": 0.012185683730068626,
+    "match": true
+   }
+  ],
+  "always_zero_matches": 1,
+  "passes": false
+ },
+ "speed": {
+  "per_idea": [
+   {
+    "id": "172",
+    "seconds": 10.293110847473145
+   },
+   {
+    "id": "136",
+    "seconds": 7.399659872055054
+   },
+   {
+    "id": "193",
+    "seconds": 13.042852401733398
+   },
+   {
+    "id": "192",
+    "seconds": 16.379952669143677
+   },
+   {
+    "id": "189",
+    "seconds": 8.223330974578857
+   },
+   {
+    "id": "185",
+    "seconds": 8.860781192779541
+   },
+   {
+    "id": "190",
+    "seconds": 9.350544929504395
+   },
+   {
+    "id": "196",
+    "seconds": 9.627702713012695
+   }
+  ],
+  "mean_seconds": 10.397241950035095,
+  "worst_seconds": 16.379952669143677,
+  "report": {
+   "label": "one idea, 12 seeds, 12 cores, cold, mean over the 8 ideas",
+   "wall_seconds": 10.397241950035095,
+   "workers": 12,
+   "seeds": 12,
+   "ideas_per_hour": 346.245669505445,
+   "x_vs_wall_3_5h": 1211.8598432690574,
+   "x_vs_fleet_0_35_per_hour": 989.2733414441286
+  },
+  "report_worst": {
+   "label": "slowest idea",
+   "wall_seconds": 16.379952669143677,
+   "workers": 12,
+   "seeds": 12,
+   "ideas_per_hour": 219.78085484835552,
+   "x_vs_wall_3_5h": 769.2329919692443,
+   "x_vs_fleet_0_35_per_hour": 627.9452995667301
+  }
+ },
+ "speed_passes": true,
+ "speed_floor_ok": true,
+ "passed": false,
+ "sweep": "not run: the bar failed",
+ "prereg_hashes_match_at_end": true,
+ "wall_minutes": 3.7968945066134134
+}

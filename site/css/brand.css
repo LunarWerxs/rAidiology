@@ -52,9 +52,14 @@
   --shadow-seg-on: 0 1px 3px rgba(15, 27, 42, 0.14);
   --shadow-seg-on-primary: 0 1px 3px rgba(15, 27, 42, 0.25);
   --shadow-thumb: 0 1px 4px rgba(15, 27, 42, 0.35);
+  --shadow-play: 0 1px 3px rgba(15, 27, 42, 0.22); --shadow-pay-bar: 0 -6px 20px rgba(15, 27, 42, 0.08);
+  --shadow-sticky: 0 8px 10px -6px rgba(15, 27, 42, 0.22);
+  --ctdemo-track: #7b8a9e; --seg-track: #d9e0e8; --text-deep: #33445a; --btn-edge-dark: #6b7a8c;
+  --white-a55: rgba(255, 255, 255, 0.55); --white-a45: rgba(255, 255, 255, 0.45);
   /* Dark surfaces (picture frames, chips over a scan, the command block, the footer) */
   --black: #000000; --on-dark-strong: #ffffff; --on-picture: #eef3f8; --cmd-prompt: #7d8fa3;
   --line-dark-faint: rgba(255, 255, 255, 0.1); --line-dark-ring: rgba(255, 255, 255, 0.16);
+  --chip-bg-74: rgba(5, 9, 14, 0.74); --label-bg: rgba(0, 0, 0, 0.62); --on-picture-soft: #dce6f0;
   --chip-bg: rgba(5, 9, 14, 0.78); --chip-line: rgba(255, 255, 255, 0.14);
   --chip-bg-strong: rgba(5, 9, 14, 0.88); --chip-line-strong: rgba(255, 255, 255, 0.35);
   --skeleton-fill: rgba(255, 255, 255, 0.07); --skeleton-sweep: rgba(255, 255, 255, 0.08);
@@ -268,6 +273,11 @@ a.chip:hover { background: var(--primary); color: var(--on-primary); }
   body .site-head .site-nav.open .nav-group, body .site-head .site-nav.open .nav-group ~ a { grid-column: 2; }
   body .site-head .site-nav.open .nav-group { padding-block: 0; align-items: center; }
   body .site-head .site-nav.open a:last-child { border-bottom: 1px solid var(--line); }
+}
+/* Sideways on a phone or short window the header is 56 px and scrolls away with the page, so the reading window keeps its height */
+@media (orientation: landscape) and (max-height: 500px), (orientation: landscape) and (max-height: 720px) and (hover: none) and (pointer: coarse) {
+  :root { --head-h: 56px; }
+  .site-head { position: relative; }
 }
 @keyframes menu-scrim-in { from { opacity: 0; } }
 /* Small phones (360 px and under 400): the brand, the header button and the menu button share one row without clipping */

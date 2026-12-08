@@ -179,14 +179,25 @@ def main():
     ap.add_argument("name", choices=sorted(COLLECTIONS))
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--limit", type=int, default=0, help="only the first N series (a trial)")
+    ap.add_argument("--luna-subsets", type=int, nargs="+", default=None,
+                    help="lidc-idri only: just the series of these LUNA16 subsets (luna16/subsets.csv), no extras; a "
+                         "fleet box fetches them a few at a time and clears the raw scans after lung_prepare reads them")
     a = ap.parse_args()
     c = COLLECTIONS[a.name]
     out = os.path.join(paths.DATASETS, "public", a.name)
     os.makedirs(out, exist_ok=True)
-    extras(out, c["extras"])                           # a manifest source needs its files before listing
+    if a.luna_subsets is None:
+        extras(out, c["extras"])                       # a manifest source needs its files before listing
     s = series_list(c, out)
     with open(os.path.join(out, "series.json"), "w", encoding="utf-8") as f:
         json.dump(s, f)                                # the whole list, even for a trial: nlst_series.py reads it
+    if a.luna_subsets is not None:
+        import csv
+        with open(os.path.join(paths.DATASETS, "public", "luna16", "subsets.csv"), newline="") as f:
+            want = {r["seriesuid"] for r in csv.DictReader(f) if int(r["subset"]) in set(a.luna_subsets)}
+        s = [x for x in s if x["SeriesInstanceUID"] in want]
+        if len(s) != len(want):
+            raise SystemExit("LUNA16 subsets %s list %d scans, TCIA has %d of them" % (a.luna_subsets, len(want), len(s)))
     if a.limit:
         s = s[:a.limit]
     total = sum(int(x.get("FileSize", 0)) for x in s) / 1e9

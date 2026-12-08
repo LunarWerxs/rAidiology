@@ -1,0 +1,580 @@
+{
+ "time_utc": "2026-11-09T01:09:12Z",
+ "hashes": {
+  "lab4.py": "3a1a5bacd14b4293bb53f290668269eb5e8a3b4967ce5e924902c95d6386a178",
+  "lung_world4.py": "ff7b3cfb3d68542d0c8d7b39ac81f95e0ef73938f8c5a31baead5fd5fa93840b",
+  "probe4.py": "585edc3152816641bff9724e1112a12fb7f8a9f771eb12382f4cc3eea64d4762"
+ },
+ "attempt": 4,
+ "earlier_files_sha256": {
+  "tools/synthlab3/lab3.py": "92305237607f562ed4d3c301efd1e909919c89d56ba4be80834f69630107ba68",
+  "tools/synthlab3/lung_world3.py": "009350323d83252290fb977545aeb8bc727e93d649f7f7c95d584b5ddc804c6e",
+  "tools/synthlab2b/lung_world2b.py": "443ba66642b42083a2943764cd4aafe8eec8b5fe7b7ce519a7432cf9ef55b2cf",
+  "tools/synthlab2b/lab2b.py": "8cd2187f3d17ea7311495d4000ad0aeda73e205b37a1d46afe417b50243c4adb",
+  "tools/synthlab2/lung_world2.py": "eb711058720a1853e1fc095bcde52b22cdc81e1655743528d00eb481f5b587d8",
+  "tools/synthlab/lung_world.py": "5dffeb47d7cd11ba741bd15370ee023597c64337dee3cef2e758bfa6dd4434be",
+  "tools/synthlab/lab_core.py": "febd82fce448c8782ef7d2c9911b76a76577d4907419fc8414285b32dbe54bf3",
+  "tools/synthlab/lab.py": "3e6f07772b427fef6822f6172227d44e2ce41081886cafe376a11eef40dfcb6f"
+ },
+ "tuning": {
+  "seeds": [
+   900,
+   901,
+   902,
+   903
+  ],
+  "only": "baseline CPM, best fixed w on the real grid (0.25/0.5/0.75), s 3 best; never an idea's change",
+  "knobs": {
+   "rings": [
+    [
+     0,
+     1.5
+    ],
+    [
+     1.5,
+     3.0
+    ],
+    [
+     3.0,
+     4.5
+    ],
+    [
+     4.5,
+     6.5
+    ],
+    [
+     6.5,
+     9.0
+    ]
+   ],
+   "lam": 3.0,
+   "squares": true,
+   "ctx_sigma": 0.8,
+   "raw": true,
+   "leak": 2.0,
+   "leak_noise": 0.3,
+   "found": 0.7,
+   "fp": 0.05
+  },
+  "before_table_file": "tmp/a4/probe_before.txt (v2b stage 2)",
+  "after_table_file": "tmp/a4/probe_after.txt",
+  "honest_gap": "baseline CPM 0.774 vs the real 0.854: no setting reached both 0.854 and best w 0.5 (base 0.82+ puts w 0.25 on top); w 0.5 and s 3 were put first."
+ },
+ "class_rule": {
+  "text": "unchanged from attempt 3: WIN if delta - 0.0059 > 0; LOSS if delta + 0.0059 < 0; else ZERO",
+  "constant": 0.0059
+ },
+ "mappings": {
+  "base": {
+   "heat": null,
+   "s": 3.0
+  },
+  "chain": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "heat32k": {
+   "heat": {
+    "steps": 400,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "heat128k": {
+   "heat": {
+    "steps": 1600,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "tta8": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 8,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "halves": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "halves",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "choose": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": true,
+   "blend": "fixed",
+   "nh": 1
+  },
+  "ridge": {
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1,
+   "std": "fold",
+   "w": 0.5,
+   "s": 3.0,
+   "choose": false,
+   "blend": "ridge",
+   "nh": 1,
+   "heat1": {
+    "steps": 400,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   }
+  },
+  "reader0_line": {
+   "kind": "reader",
+   "which": "reader"
+  },
+  "det_reader0": {
+   "kind": "reader",
+   "which": "det",
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "reader0",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   }
+  },
+  "none": {
+   "kind": "none"
+  },
+  "hard": {
+   "kind": "hard"
+  },
+  "softR": {
+   "kind": "soft"
+  },
+  "none_short": {
+   "kind": "none",
+   "short": true
+  },
+  "hard_short": {
+   "kind": "hard",
+   "short": true
+  },
+  "softR_short": {
+   "kind": "soft",
+   "short": true
+  },
+  "heat_only_800": {
+   "kind": "heatonly",
+   "heat": {
+    "steps": 800,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1
+  },
+  "heat_only_3200": {
+   "kind": "heatonly",
+   "heat": {
+    "steps": 3200,
+    "width": 32,
+    "lr": 0.003,
+    "sched": "const",
+    "loss": "bce",
+    "pos_frac": 0.5,
+    "hard_frac": 0.5,
+    "aug": 1.0,
+    "label": "consensus",
+    "rscale": 1.0,
+    "k": 1,
+    "batch": 512
+   },
+   "tta": 1
+  }
+ },
+ "cpm_ideas": [
+  {
+   "id": "172",
+   "control": "base",
+   "candidate": "chain"
+  },
+  {
+   "id": "136",
+   "control": "base",
+   "candidate": "heat32k"
+  },
+  {
+   "id": "193",
+   "control": "chain",
+   "candidate": "heat128k"
+  },
+  {
+   "id": "192",
+   "control": "chain",
+   "candidate": "tta8"
+  },
+  {
+   "id": "189",
+   "control": "chain",
+   "candidate": "halves"
+  },
+  {
+   "id": "185",
+   "control": "chain",
+   "candidate": "choose"
+  },
+  {
+   "id": "190",
+   "control": "chain",
+   "candidate": "ridge"
+  }
+ ],
+ "real_cpm": {
+  "172": {
+   "delta": 0.0192,
+   "lo": 0.0125,
+   "hi": 0.0255,
+   "cls": "WIN"
+  },
+  "136": {
+   "delta": 0.0128,
+   "lo": 0.0072,
+   "hi": 0.0204,
+   "cls": "WIN"
+  },
+  "193": {
+   "delta": 0.0035,
+   "lo": -0.0017,
+   "hi": 0.0088,
+   "cls": "ZERO"
+  },
+  "192": {
+   "delta": 0.0011,
+   "lo": null,
+   "hi": null,
+   "cls": "ZERO"
+  },
+  "189": {
+   "delta": -0.0002,
+   "lo": -0.0025,
+   "hi": 0.0029,
+   "cls": "ZERO"
+  },
+  "185": {
+   "delta": -0.003,
+   "lo": -0.0061,
+   "hi": 0.0007,
+   "cls": "ZERO"
+  },
+  "190": {
+   "delta": -0.0287,
+   "lo": -0.0368,
+   "hi": -0.0208,
+   "cls": "LOSS"
+  }
+ },
+ "idea_196": {
+  "id": "196",
+  "control": "reader0_line",
+  "candidate": "det_reader0"
+ },
+ "real_196": {
+  "delta": -18.32,
+  "lo": -26.42,
+  "hi": -9.03,
+  "cls": "LOSS"
+ },
+ "seen_ideas": {
+  "ideas": [
+   {
+    "id": "76",
+    "control": "none",
+    "candidate": "hard"
+   },
+   {
+    "id": "83",
+    "control": "hard",
+    "candidate": "softR"
+   },
+   {
+    "id": "75",
+    "control": "none_short",
+    "candidate": "hard_short"
+   },
+   {
+    "id": "82",
+    "control": "none_short",
+    "candidate": "softR_short"
+   },
+   {
+    "id": "137",
+    "control": "heat_only_800",
+    "candidate": "heat_only_3200"
+   }
+  ],
+  "real": {
+   "76": {
+    "delta": 0.0108,
+    "lo": 0.0025,
+    "hi": 0.0193,
+    "cls": "WIN"
+   },
+   "83": {
+    "delta": 0.0047,
+    "lo": 0.0019,
+    "hi": 0.0085,
+    "cls": "WIN"
+   },
+   "75": {
+    "delta": 0.0025,
+    "lo": -0.0024,
+    "hi": 0.0084,
+    "cls": "ZERO"
+   },
+   "82": {
+    "delta": 0.0061,
+    "lo": 0.0031,
+    "hi": 0.011,
+    "cls": "WIN"
+   },
+   "137": {
+    "delta": 0.0339,
+    "lo": 0.0057,
+    "hi": 0.0647,
+    "cls": "WIN"
+   }
+  },
+  "note": "75, 76, 82, 83 and 137 are ALL SEEN (attempts 1-3). No sealed idea remains: reported, labelled seen, not judged."
+ },
+ "seed_sets": {
+  "set1": [
+   3000,
+   3001,
+   3002,
+   3003,
+   3004,
+   3005,
+   3006,
+   3007,
+   3008,
+   3009,
+   3010,
+   3011
+  ],
+  "set2": [
+   3100,
+   3101,
+   3102,
+   3103,
+   3104,
+   3105,
+   3106,
+   3107,
+   3108,
+   3109,
+   3110,
+   3111
+  ],
+  "set3": [
+   3200,
+   3201,
+   3202,
+   3203,
+   3204,
+   3205,
+   3206,
+   3207,
+   3208,
+   3209,
+   3210,
+   3211
+  ]
+ },
+ "sweep": {
+  "variants": 2000,
+  "seeds": [
+   3300,
+   3301,
+   3302,
+   3303
+  ],
+  "top": 40,
+  "fresh1": [
+   3400,
+   3401,
+   3402,
+   3403,
+   3404,
+   3405,
+   3406,
+   3407,
+   3408,
+   3409,
+   3410,
+   3411
+  ],
+  "fresh2": [
+   3500,
+   3501,
+   3502,
+   3503,
+   3504,
+   3505,
+   3506,
+   3507,
+   3508,
+   3509,
+   3510,
+   3511
+  ],
+  "nulls": 500,
+  "win_rule": "delta - 0.0059 > 0 on 3400-3411 and again on 3500-3511",
+  "chunk_arms_per_job": 25,
+  "null_stages": "500 chain re-trains with another training seed: stage 1 on 3300-3303 (share at or above the variants' 40th delta), those on 3400-3411, those clearing the rule on 3500-3511; scaled x4 to 2000 for the expected chance count",
+  "single_knob": "each survivor's changed settings alone vs the chain, on 3400-3411 + 3500-3511 pooled",
+  "runs_whatever_the_bar_says": true
+ },
+ "speed": {
+  "measure": "cold, one idea (control+candidate arms), seeds 1-12, 12 workers; CPU seconds = per-job user+system and children's rusage; implied wall = CPU/12; multiple = 12,600/implied wall; bar = mean over the 7 CPM ideas + 196 >= 1,000x (floor 100x)"
+ },
+ "bar": {
+  "class_share": 0.75,
+  "rank": 0.6,
+  "speed_x": 1000,
+  "speed_floor_x": 100,
+  "text": "CPM ideas only; on EACH of the three seed sets: classes >= 75% and Spearman rank >= 0.6; exact permutation p; speed >= 1,000x"
+ },
+ "revisions": "none planned"
+}

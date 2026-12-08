@@ -1,5 +1,5 @@
 // Support page: one chosen-amount card (how often, three tier chips, an Other amount box, the training
-// time it buys, the checkout button). The choice is kept on this device so thanks.html can name it in the perks email.
+// time it buys, the checkout button). The choice is kept on this device so thanks.html can name it.
 const RATE = 1.59;
 const MIN = 3;
 const MAX = { month: 1000, once: 5000 };
@@ -9,37 +9,17 @@ const FIXED = {
   50: 'https://buy.stripe.com/fZu9AT60n9bi6CGftJ9Zm03',
 };
 const ONCE = 'https://buy.stripe.com/7sY9ATagDbjq5yC95l9Zm01';
-const LEVELS = [
-  [50, 'Sponsor', 'everything Supporters get, plus a name or logo in the sponsors section of the GitHub page'],
-  [15, 'Supporter', 'a role on Discord, your name in the supporters list and a vote on what we train next'],
-  [5, 'Backer', 'a role on Discord'],
-];
-const PERK_LINES = [
-  [5, 'A role on Discord (from $5)'],
-  [15, 'Your name in the supporters list and a vote on what we train next (from $15)'],
-  [50, "A name or logo on the project's GitHub page ($50)"],
-];
 // A typed amount is judged once the typing pauses, so "1" on the way to "15" never flashes an error.
 const SETTLE_MS = 700;
 const KEY = 'raidiology-support-choice';
 const KEEP_MS = 2 * 864e5;
-const MAIL = 'mailto:contact@lunarwerx.com?subject=' + encodeURIComponent('My rAidiology supporter perks') + '&body=';
 
 const $ = (id) => document.getElementById(id);
 const money = (n) => '$' + n.toLocaleString('en-US');
-const levelFor = (n) => LEVELS.find((l) => n >= l[0]);
 
 function planName(c) {
   if (c.freq !== 'month') return `${money(c.amount)} once`;
-  const lv = levelFor(c.amount);
-  return lv ? `${lv[1]}, ${money(c.amount)} a month` : `${money(c.amount)} a month`;
-}
-
-function perksMail(c) {
-  const lines = ['Discord username: '];
-  if (c) lines.push(`My payment: ${planName(c)}`);
-  lines.push('Email I paid with: ', 'Name for the supporters list (optional): ', '');
-  return MAIL + encodeURIComponent(lines.join('\n'));
+  return `${money(c.amount)} a month`;
 }
 
 function remember(c) {
@@ -71,10 +51,7 @@ if (box) {
   const minHelp = $('give-min');
   const readout = $('give-readout');
   const hours = $('give-hours');
-  const level = $('give-level');
-  const claim = $('give-claim');
   const renew = $('give-renew');
-  const perksLink = $('perks-mail');
   const bar = $('pay-bar');
   const barBtn = bar && bar.querySelector('button');
   const barHours = $('bar-hours');
@@ -84,8 +61,6 @@ if (box) {
   const state = { amount: 15, freq: 'once', busy: false, custom: false, settled: true };
   const ICON = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M12 3 2 21h20L12 3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v5M12 18v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
   let timer = 0;
-  const perkSwitch = level.querySelector('.perk-switch') || Object.assign(document.createElement('button'), { type: 'button', className: 'perk-switch', textContent: 'Switch to Monthly' });
-  perkSwitch.addEventListener('click', () => { state.freq = 'month'; render(); });
 
   // A message with a small warning icon. role="alert" only on the render where it first appears.
   function show(el, text) {
@@ -148,26 +123,6 @@ if (box) {
         barHours.replaceChildren('That pays for about ', Object.assign(document.createElement('strong'), { textContent: h }),
           ` of training${monthly ? ' a month' : ''}.`);
       }
-      const lv = levelFor(n);
-      if (monthly) {
-        const ul = document.createElement('ul');
-        ul.className = 'perk-list';
-        for (const [min, text] of PERK_LINES) {
-          const li = document.createElement('li');
-          li.textContent = text;
-          if (lv && lv[0] === min) li.className = 'is-yours';
-          ul.append(li);
-        }
-        const b = document.createElement('strong');
-        b.textContent = 'Perks with monthly support:';
-        level.replaceChildren(b, ul);
-      } else if (!level.contains(perkSwitch)) {
-        // One persistent button: a blur-triggered render must not replace it between mousedown and click.
-        const b = document.createElement('strong');
-        b.textContent = "Perks go to monthly backers: a role on Discord from $5, from $15 your name in the supporters list and a vote on what we train next, and at $50 a name or logo on the project's GitHub page.";
-        level.replaceChildren(b, ' ', perkSwitch);
-      }
-      claim.hidden = !(monthly && lv);
       go.textContent = `Pay ${money(n)} ${monthly ? 'a month' : 'once'}`;
     } else {
       if (state.settled || !state.custom || !n) readout.hidden = true;
@@ -181,7 +136,6 @@ if (box) {
       barBtn.textContent = go.textContent;
       barBtn.setAttribute('aria-disabled', go.getAttribute('aria-disabled'));
     }
-    if (perksLink) perksLink.href = perksMail(bad ? null : { amount: n, freq: state.freq });
     hide(err);
   }
 
@@ -231,8 +185,10 @@ if (box) {
     barBtn.addEventListener('pointerdown', (e) => e.preventDefault());
     barBtn.addEventListener('click', () => go.click());
     if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', () => { if (!bar.hidden) placeBar(); });
-      window.visualViewport.addEventListener('scroll', () => { if (!bar.hidden) placeBar(); });
+      const life = new AbortController();
+      addEventListener('pagehide', (e) => { if (!e.persisted) life.abort(); });
+      window.visualViewport.addEventListener('resize', () => { if (!bar.hidden) placeBar(); }, { signal: life.signal });
+      window.visualViewport.addEventListener('scroll', () => { if (!bar.hidden) placeBar(); }, { signal: life.signal });
     }
   }
 
@@ -279,14 +235,12 @@ if (box) {
   render();
 }
 
-// thanks.html: name the choice made on the support page, and put it in the perks email.
+// thanks.html: name the choice made on the support page.
 const chosen = $('thx-choice');
 if (chosen) {
   const c = recall();
-  const mail = $('thx-perks-mail');
   if (c) {
     chosen.textContent = c.freq === 'month' ? `You chose ${planName(c)}.` : `You chose to pay ${planName(c)}.`;
     chosen.hidden = false;
   }
-  if (mail) mail.href = perksMail(c);
 }

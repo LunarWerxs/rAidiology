@@ -163,6 +163,10 @@ def save(im, name):
         im.save(p, "WEBP", quality=q, method=6)
         if os.path.getsize(p) <= 150_000:
             break
+    size = os.path.getsize(p)
+    if size > 150_000:
+        # even quality 56 is over the 150 KB target: keep the file (the site needs every picture) but say so
+        print(f"warning: {p} is {size} bytes, over the 150 000 byte target at quality {q}", file=sys.stderr)
     return p
 
 

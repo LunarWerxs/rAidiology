@@ -1,0 +1,84 @@
+{
+ "passed": false,
+ "trusted": false,
+ "reason": "attempt 1 and attempt 2 both failed the pre-registered bar; no third revision: the only remaining miss (idea 193, steps x2 wins in the fake world, ZERO in real) can be fixed only by tuning to what an idea does",
+ "attempts": [
+  {
+   "n": 1,
+   "prereg": "data/synthlab/v2/PREREG.json",
+   "result": "attempt1_result.json",
+   "sets": {
+    "set1": {
+     "matches": 5,
+     "of": 7,
+     "rank": 0.75,
+     "p": 0.0331,
+     "passes": false
+    },
+    "set2": {
+     "matches": 4,
+     "of": 7,
+     "rank": 0.786,
+     "p": 0.024,
+     "passes": false
+    },
+    "set3": {
+     "matches": 3,
+     "of": 7,
+     "rank": 0.786,
+     "p": 0.024,
+     "passes": false
+    }
+   },
+   "held": {
+    "matches": 3,
+    "rank": 0.0,
+    "p": 0.5416666666666666
+   },
+   "speed_x": 1491.5273039441745
+  },
+  {
+   "n": 2,
+   "prereg": "data/synthlab/v2/attempt2/PREREG.json",
+   "result": "attempt2/result.json",
+   "sets": {
+    "set1": {
+     "matches": 5,
+     "of": 7,
+     "rank": 0.893,
+     "p": 0.0062,
+     "passes": false
+    },
+    "set2": {
+     "matches": 6,
+     "of": 7,
+     "rank": 1.0,
+     "p": 0.0002,
+     "passes": true
+    },
+    "set3": {
+     "matches": 6,
+     "of": 7,
+     "rank": 0.893,
+     "p": 0.0062,
+     "passes": true
+    }
+   },
+   "held": {
+    "matches": 3,
+    "rank": -0.19999999999999998,
+    "p": 0.625
+   },
+   "speed_x": 1198.3899052825586
+  }
+ ],
+ "sweep": "not run: the bar failed",
+ "prereg_hashes_match_at_end": {
+  "attempt1": true,
+  "attempt2": true
+ },
+ "reproduce": [
+  "nice -n 10 ~/.synthlab-venv/bin/python tools/synthlab2/lab2.py all --attempt 1  (needs PREREG hashes of tools/synthlab2)",
+  "nice -n 10 ~/.synthlab-venv/bin/python tools/synthlab2b/lab2b.py all --attempt 2"
+ ]
+}

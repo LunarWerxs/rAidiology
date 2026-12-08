@@ -59,11 +59,11 @@
 .rc { margin: 0; padding: clamp(18px, 2vw, 24px); background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
 .rc-cap { margin: 0 0 14px; }
 .rc-cap h3 { margin: 0; font-size: 1.0625rem; line-height: 1.35; }
-.rc-cap p { margin: 2px 0 0; max-width: 80ch; color: var(--muted); font-size: 0.875rem; line-height: 1.5; }
+.rc-cap p { margin: 2px 0 0; max-width: 80ch; color: var(--muted); font-size: 1rem; line-height: 1.5; }
 .rc-grid { display: grid; grid-template-columns: fit-content(20rem) minmax(9rem, 1fr) max-content; column-gap: 24px; font-size: 0.9375rem; line-height: 1.4; }
 .rc-grid + .rc-grid { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 .rc-hd, .rc-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; }
-.rc-hd { padding-bottom: 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 0.875rem; line-height: 1.45; }
+.rc-hd { padding-bottom: 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 1rem; line-height: 1.45; }
 .rc-hd p { margin: 0; max-width: none; }
 /* The scale note wraps inside the label column and never widens it (contain: inline-size) */
 .rc-scale { grid-column: 1; contain: inline-size; }
@@ -74,14 +74,14 @@
 .rc-ax span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
 .rc-vh { align-self: end; white-space: nowrap; }
 .rc-grp .dot-key { width: 14px; height: 14px; }
-.rc-grp { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; min-height: 28px; margin: 12px 0 2px !important; max-width: none !important; color: var(--text); font-size: 0.875rem; font-weight: 650; line-height: 1.4; }
+.rc-grp { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; min-height: 28px; margin: 12px 0 2px !important; max-width: none !important; color: var(--text); font-size: 1rem; font-weight: 650; line-height: 1.4; }
 .rc-row { border-radius: 8px; }
 .rc-row:hover { background: var(--bg-soft); }
 .rc-l { margin: 0 !important; max-width: none !important; padding: 6px 0; color: var(--ink); }
-.rc-set { display: block; margin-top: 1px; color: var(--muted); font-size: 0.875rem; line-height: 1.45; }
-.rc-n { color: var(--muted); font-size: 0.875rem; white-space: nowrap; }
+.rc-set { display: block; margin-top: 1px; color: var(--muted); font-size: 1rem; line-height: 1.45; }
+.rc-n { color: var(--muted); font-size: 1rem; white-space: nowrap; }
 .rc-n::before { content: " \00b7  "; white-space: pre; }
-.rc-v { margin: 0 !important; max-width: none !important; color: var(--muted); font-size: 0.875rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rc-v { margin: 0 !important; max-width: none !important; color: var(--muted); font-size: 1rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .rc-v strong { color: var(--ink); font-size: 0.9375rem; font-weight: 650; }
 /* The track: hairline axis, tick lines (dashed at chance), the 95% interval with end caps, and the dot.
    The interval keeps at least 7px either side of the dot so its caps stay visible; the printed numbers stay exact. */

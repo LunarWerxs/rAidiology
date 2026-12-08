@@ -26,7 +26,9 @@ Usage: python lsma.py split            (once: writes lsma_split.json; refuses to
        python lsma.py crops <dev|test> [workers]  -> <work>/eval/lsma/<split>/crops.npz, crops_index.csv,
                                                     left_out.csv
        python lsma.py score <headline version> <version> [<version> ...]
-              (RAIDIOLOGY_FINAL_EVAL=1, after `crops test`: the test split, opened once)"""
+              (RAIDIOLOGY_FINAL_EVAL=1, after `crops test`: the test split, opened once)
+       python lsma.py push <out>          the development patients' label files for an AWS box (push_dev): on the box
+              LSMA_ROOT=<out>/lsma LUMBAR_MD_ROOT=<out>/md; no test patient's file is written"""
 import functools
 import glob
 import json
@@ -476,8 +478,53 @@ def heights():
     return pd.read_csv(os.path.join(ROOT, "IVDHeights.csv")).set_index("Patient_ID")
 
 
+def push_dev(out):
+    """What a fleet box needs to build the grader's LSMA items (load_crops with items/notes/text) from the development
+    patients only, without the scans: <out>/lsma/images_png holds one EMPTY file per development picture (slices reads
+    only the names), <out>/lsma/masks_indexed their disc masks (disc_components), the three label tables whole (grades
+    needs every row so frame sees the patients the split was made on), and <out>/md/<class>/ their Multi-Disorder masks
+    (disorder_items). Refuses a package holding any test patient's file. spine21r2 (2026-11-09) failed its smoke on
+    images_png missing on the box; the items built from this package equal those from the full set (same sha256)."""
+    import re
+    import shutil
+    a = assignment()
+    dev = {p for p, v in a.items() if v != "test"}
+    assert dev and len(dev) < len(a)
+    lroot, mroot = os.path.join(out, "lsma"), os.path.join(out, "md")
+    for d in (os.path.join(lroot, "images_png"), os.path.join(lroot, "masks_indexed")):
+        os.makedirs(d, exist_ok=True)
+    pid = re.compile(r"_(\d{4})_")
+    n = {"names": 0, "masks": 0, "md": 0}
+    for f in os.listdir(os.path.join(ROOT, "images_png")):
+        if int(pid.search(f).group(1)) in dev:
+            open(os.path.join(lroot, "images_png", f), "wb").close()
+            n["names"] += 1
+    for f in os.listdir(os.path.join(ROOT, "masks_indexed")):
+        if int(pid.search(f).group(1)) in dev:
+            shutil.copy2(os.path.join(ROOT, "masks_indexed", f), os.path.join(lroot, "masks_indexed", f))
+            n["masks"] += 1
+    for c in ("PfirrmannGrade.csv", "IVDHeights.csv", "structured_notes.csv"):
+        shutil.copy2(os.path.join(ROOT, c), os.path.join(lroot, c))
+    for c in MD_CLASSES.values():
+        os.makedirs(os.path.join(mroot, c), exist_ok=True)
+        for f in os.listdir(os.path.join(MD_ROOT, c)):
+            m = re.search(r"Sagittal_(\d{4})_", f)
+            if m and int(m.group(1)) in dev:
+                shutil.copy2(os.path.join(MD_ROOT, c, f), os.path.join(mroot, c, f))
+                n["md"] += 1
+    for d, _, fs in os.walk(out):
+        for f in fs:
+            m = pid.search(f)
+            if m and int(m.group(1)) not in dev:
+                raise SystemExit("a test patient's file in the package: " + os.path.join(d, f))
+    print("lsma push %s: %d development patients, %s; no test patient's file" % (out, len(dev), n))
+    return n
+
+
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["split"]:
+    if sys.argv[1:2] == ["push"] and len(sys.argv) == 3:
+        push_dev(sys.argv[2])
+    elif sys.argv[1:2] == ["split"]:
         if os.path.exists(SPLIT):
             raise SystemExit("%s exists; a locked split is never regenerated" % SPLIT)
         s = make_split()

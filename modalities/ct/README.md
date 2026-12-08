@@ -3,6 +3,13 @@
 Started 2026-10-01, once X-ray shipped. Steps follow [../README.md](../README.md) ("How a new scan
 type gets a trained model"); all six are done, and the segmenter shipped on 2026-10-02.
 
+**Since 2026-11-06 the line is on TotalSegmentator v3.0.0** (Zenodo 22688904, 1,939 scans, CC BY 4.0), because
+its masks of our development scans agree with v2.0.1's at only 0.948 mean Dice: the old labels were what the line
+was held to. The test is v3.0.0's own 109 scans (all 89 old test pictures, 24 of them renamed, and 20 new) and
+development 1,805 scans (`eval/split.py` extend_v3, `eval/datasets.py`). Its master copy is the publisher's zip in
+the Backblaze bucket, and the training data is built on AWS (`tools/remote/aws/v3cache.sh`). Every number below
+was measured on v2.0.1's labels; models trained on v3.0.0 are compared with each other, not with those.
+
 ## The scored question, fixed before any model is trained
 
 > **Where is each organ and bone in this scan?** One label per voxel, over the structures the

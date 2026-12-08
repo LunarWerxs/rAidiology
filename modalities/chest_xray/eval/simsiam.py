@@ -2,7 +2,8 @@
 use, no labels, then taix.py starts from its trunk (INITS chest-ssl-v1, chest-ssl-v1-e15).
 
   pool [--jobs N]                 processor only: one uint8 288 px array of the pool, ssl_pool_288.npy, with its csv
-                                  (row, source, id, patient) and json (counts, build time, unreadable pictures)
+                                  (row, source, id, patient) and json (counts, build time, unreadable pictures, and
+                                  the NIH test-list pictures found under another collection's name and left out)
   bench [--batch B] [--steps 30]  B-sized training steps on random pool rows: one line with seconds_a_step, reserved_gib,
                                   steps_an_epoch (RAIDIOLOGY_SSL_CARD_GB share of the card, default 7.0)
   train --version V --epochs E [--batch 128] [--until K]
@@ -55,6 +56,13 @@ RECIPE = {"momentum": 0.9, "weight_decay": 1e-4, "lr_per_256": 0.05, "proj": PRO
           "contrast": [0.6, 1.4], "view": VIEW, "seed": SEED}
 COLLAPSE_BELOW = 0.2 / math.sqrt(PROJ_DIM)
 CHUNK_CACHED, CHUNK_DECODED = 256, 32
+LOOKALIKE_AT = 0.995             # a pool picture this alike to one on NIH's test list is that picture (nih_lookalikes)
+LOOKALIKE_SIDE = 16
+LOOKALIKE_CROPS = (0.0, 0.03, 0.06, 0.09, 0.12, 0.15)   # the test pictures are also matched cut this much from each side
+NEAR_AT = 0.95                   # a pool picture at least this alike to one is read again, finely (fine_match) ...
+FINE_AT = 0.99                   # ... and is that picture when the fine read reaches this
+FINE_SIDE = 32
+CROP_STEP = 0.005                # the fine read tries the matched cut and two steps either side of it
 
 
 def out_dir(version):
@@ -84,6 +92,102 @@ def guard_taix(splits, rows):
     bad = [int(r) for r in rows if str(splits[r]) != "train"]
     if bad:
         raise SystemExit("%d chosen TAIX-Ray rows are not in the train split (first: row %d); the pool is not built" % (len(bad), bad[0]))
+
+
+def thumbs16(rows_u8):
+    """Unit vectors of LOOKALIKE_SIDE-square area thumbnails, each centred: the fingerprint nih_lookalikes compares."""
+    import cv2
+    out = np.empty((len(rows_u8), LOOKALIKE_SIDE ** 2), np.float32)
+    for i, a in enumerate(rows_u8):
+        t = cv2.resize(np.asarray(a, np.float32), (LOOKALIKE_SIDE, LOOKALIKE_SIDE), interpolation=cv2.INTER_AREA).ravel()
+        t -= t.mean()
+        out[i] = t / (np.linalg.norm(t) or 1.0)
+    return out
+
+
+def crop_back(a, c):
+    """`a` with c of its height and of its width cut from each side, resized back to its own size."""
+    import cv2
+    a = np.asarray(a)
+    if not c:
+        return a
+    h, w = a.shape
+    dh, dw = int(round(h * c)), int(round(w * c))
+    return cv2.resize(np.ascontiguousarray(a[dh:h - dh, dw:w - dw]), (w, h), interpolation=cv2.INTER_AREA)
+
+
+def lookalike_refs(get, n, chunk=512):
+    """thumbs16 of n test-list pictures (get(i) -> picture), each cut by every LOOKALIKE_CROPS: rows k * n .. (k + 1) * n
+    are cut k."""
+    out = np.empty((len(LOOKALIKE_CROPS) * n, LOOKALIKE_SIDE ** 2), np.float32)
+    for s in range(0, n, chunk):
+        pics = [get(i) for i in range(s, min(s + chunk, n))]
+        for k, c in enumerate(LOOKALIKE_CROPS):
+            out[k * n + s:k * n + s + len(pics)] = thumbs16([crop_back(p, c) for p in pics])
+    return out
+
+
+def fine_read(a):
+    """Unit vector of the ranks of a FINE_SIDE-square area thumbnail, centred: blind to any monotone contrast change."""
+    import cv2
+    t = cv2.resize(np.asarray(a, np.float32), (FINE_SIDE, FINE_SIDE), interpolation=cv2.INTER_AREA).ravel()
+    r = np.argsort(np.argsort(t, kind="stable"), kind="stable").astype(np.float32)
+    r -= r.mean()
+    return r / (np.linalg.norm(r) or 1.0)
+
+
+def fine_match(q, pic, c):
+    """The best fine read of q against `pic` cut by c, and by c one and two CROP_STEPs either side."""
+    fq = fine_read(q)
+    cuts = [x for x in (c - 2 * CROP_STEP, c - CROP_STEP, c, c + CROP_STEP, c + 2 * CROP_STEP) if x >= 0]
+    return max(float(fq @ fine_read(crop_back(pic, x))) for x in cuts)
+
+
+def nih_lookalikes(arr, rows, ref, ref_pic=None, chunk=256):
+    """[(row, r, test index, cut, fine)] for the rows of `arr` that are a picture of NIH's test list, under any name.
+    `ref` is lookalike_refs of the test list; a row, or its mirror, whose best thumbnail match is LOOKALIKE_AT or more is
+    that picture (fine None); one at NEAR_AT or more is when its fine read against the matched test picture
+    (ref_pic(test index), cut as matched) reaches FINE_AT.
+
+    Why: a collection can re-pack NIH's pictures under its own name, past guard_nih, which checks names only. Found
+    2026-10-13: Kiran and Jabeen's "9,364 normal" chest X-rays (Mendeley 7kb49nhfbn) hold 901 pictures of NIH's test
+    list, and the pool built 2026-10-06 carried them into mae-v1's pre-training. The plain 16 px cut found 899: two
+    more have their contrast edited (fine read 0.9998), and a picture cut 2% or more from each side falls to 16 px r
+    0.66 against its source. Calibrated on NIH's 384 cache: one picture through the cache and through the pool reads
+    0.9999 or more; 300 test pictures cut 0 to 16% from each side, or with gamma 0.7, are all matched to their source
+    (16 px 0.965 or more against the cut references) with a fine read of 0.994 or more; 6,000 NIH train pictures (other
+    patients) reach 16 px 0.9837 and, of the 2,221 at NEAR_AT or more, a fine read of 0.9833 at most. A cut on one
+    side only, or by more than 16%, is not covered. For chest pictures only: on letterboxed bone X-rays the fine read
+    is fooled by the black padding look-alikes share (X-ray pool against the X-ray test pictures, 2026-10-13: 697 matches,
+    none a copy by xray copies.py's two-read rule), so the X-ray pools use copies.py."""
+    n = len(ref) // len(LOOKALIKE_CROPS)
+    hits = []
+    for s in range(0, len(rows), chunk):
+        part = list(rows[s:s + chunk])
+        pics = [np.asarray(arr[r]) for r in part]
+        cp = thumbs16(pics) @ ref.T
+        cm = thumbs16([p[:, ::-1] for p in pics]) @ ref.T
+        for i, r in enumerate(part):
+            kp, km = int(cp[i].argmax()), int(cm[i].argmax())
+            mirrored = cm[i, km] > cp[i, kp]
+            k = km if mirrored else kp
+            b, a, c = float((cm if mirrored else cp)[i, k]), k % n, LOOKALIKE_CROPS[k // n]
+            if b >= LOOKALIKE_AT:
+                hits.append((int(r), b, a, c, None))
+            elif b >= NEAR_AT and ref_pic is not None:
+                f = fine_match(pics[i][:, ::-1] if mirrored else pics[i], ref_pic(a), c)
+                if f >= FINE_AT:
+                    hits.append((int(r), b, a, c, f))
+    return hits
+
+
+def guard_pool_checked(meta, what):
+    """Stops when a pool's json (or an encoder's record of it) predates the NIH look-alike check with cuts, mirrors and
+    the fine read (2026-10-13)."""
+    if "fine_at" not in (meta or {}).get("nih_test_lookalikes", {}):
+        raise SystemExit("%s was built before the NIH test look-alike check (cut, mirrored and contrast-edited copies "
+                         "too, 2026-10-13): it may hold NIH test-list pictures under another collection's name; rebuild "
+                         "the pool (simsiam.py pool)" % what)
 
 
 def read_png16(path, mono1, size):
@@ -135,6 +239,19 @@ def taix_items():
     guard_taix(df.Split.to_numpy(str), rows)
     uid, pid = df.UID.to_numpy(str), df.PatientID.to_numpy(str)
     return [("taix", uid[r], pid[r], "taix", int(r)) for r in rows]
+
+
+def covid_ny_dicom_items(jobs):
+    """COVID-19-NY-SBU as a fleet box fetches it (tools/fetch_box.py ny_pictures: each CR and DX series already cut to the
+    pool's 288 px front chest pictures, <SOP uid>.npy with a .json naming the patient; the DICOM did not fit the drive)."""
+    base = os.path.join(PUBLIC, "covid-19-ny-sbu")
+    out = []
+    for r, _d, fs in os.walk(base):
+        for f in fs:
+            if f.endswith(".json"):
+                m = json.load(open(os.path.join(r, f), encoding="utf-8"))
+                out.append(("covid-19-ny-sbu", m["sop"], m["pid"], "npy", os.path.join(r, f[:-5] + ".npy")))
+    return sorted(out)
 
 
 def covid_ny_items():
@@ -216,20 +333,27 @@ def _decode_chunk(job):
         xp = _xray()
         for i, a in enumerate(args):
             try:
-                out[start + i] = read_png16(a[0], a[1], SIDE) if kind == "png16" else xp.read_any(a, SIDE)[0]
+                out[start + i] = np.load(a) if kind == "npy" else \
+                    read_png16(a[0], a[1], SIDE) if kind == "png16" else xp.read_any(a, SIDE)[0]
             except Exception as e:  # noqa: BLE001  left out and listed
                 bad.append((start + i, "%s: %s" % (type(e).__name__, e)))
     out.flush()
     return start, len(args), bad
 
 
-def pool(jobs):
+def pool(jobs, sources="all", leaks=None):
+    """sources "nih": NIH's development pictures only (a fleet machine that fetched NIH alone, idea 156's round of
+    2026-11-07); "all": every collection below."""
     from concurrent.futures import ProcessPoolExecutor
     t0 = time.time()
     jobs = max(1, jobs)
     prep = _chest_prepare()
-    items = nih_items() + taix_items() + covid_ny_items() + jpg_items("tb-cxr-kiran", "tb-cxr-kiran") \
-        + jpg_items("bdcxr-3257", "bdcxr-3257") + covid_ar_items(jobs)
+    if sources not in ("all", "nih"):
+        raise SystemExit("--sources is all or nih, not %r" % sources)
+    items = nih_items()
+    if sources == "all":
+        items += taix_items() + (covid_ny_items() or covid_ny_dicom_items(jobs)) + jpg_items("tb-cxr-kiran", "tb-cxr-kiran") \
+            + jpg_items("bdcxr-3257", "bdcxr-3257") + covid_ar_items(jobs)
     n = len(items)
     print("pool: %d pictures to place" % n, flush=True)
     os.makedirs(CACHE, exist_ok=True)
@@ -253,7 +377,46 @@ def pool(jobs):
             done += k
             if done // 5000 != (done - k) // 5000 or done == n:
                 print("  %d/%d  %.0f s  %d unreadable" % (done, n, time.time() - t0, len(bad)), flush=True)
-    drop = {r for r, _e in bad}
+    # NIH's test-list pictures under another collection's name (nih_lookalikes) are left out like the unreadable
+    npy, js = prep.cache_paths(384)
+    with open(js, encoding="utf-8") as f:
+        names = json.load(f)["images"]
+    with open(os.path.join(NIH_DIR, "test_list.txt"), encoding="utf-8") as f:
+        test = {line.strip() for line in f if line.strip()}
+    ti = [i for i, nm in enumerate(names) if nm in test]
+    nih = FileRows.npy(npy)
+    unread = {r for r, _e in bad}
+    outside = [r for r in range(n) if items[r][0] != "nih" and r not in unread]
+    src = FileRows.npy(part)
+    # an NIH-only pool (--sources nih) has no other collection to hold a copy, so there is nothing to compare: and on a
+    # dev-only cache the test rows are blank, so references made from them would match nothing anyway
+    looks, stored = [], []
+    if outside and leaks:
+        # a fleet box never holds NIH's test pictures (its cache's test rows are blank), so it cannot compare pixels: it
+        # drops the pictures an earlier pool build, made where the test pictures are, found under other names (its
+        # nih_test_lookalikes.left_out, matched by source and id); every one of them must be found in this build
+        stored = json.load(open(leaks, encoding="utf-8"))["nih_test_lookalikes"]["left_out"]
+        # matched by source, the set's first folder and the file name: a box unpacks a Mendeley zip under another folder name
+        key = lambda e: (e[0], e[1].split("/")[0], e[1].rsplit("/", 1)[-1])  # noqa: E731
+        want = {key(e) for e in stored}
+        hit = {r for r in outside if key(items[r]) in want}
+        if len(hit) != len(stored) or len({key(items[r]) for r in hit}) != len(want):
+            found = {key(items[r]) for r in hit}
+            raise SystemExit("%d look-alikes listed in %s matched %d pool rows (%d distinct names found of %d; first missing %s)"
+                             % (len(stored), leaks, len(hit), len(found), len(want), (sorted(want - found) or ["-"])[0]))
+        looks = [(r, 1.0, 0, 0.0, None) for r in sorted(hit)]
+    elif outside:
+        if not np.asarray(nih[ti[0]]).any():
+            raise SystemExit("NIH's test rows are blank in this cache, so the look-alike check would match nothing: "
+                             "pass --leaks <an earlier pool's json> or build where the test pictures are")
+        ref = lookalike_refs(lambda i: np.asarray(nih[ti[i]]), len(ti))
+        looks = nih_lookalikes(src, outside, ref, ref_pic=lambda a: np.asarray(nih[ti[a]]))
+    src.close()
+    nih.close()
+    print("  NIH test-list pictures under another name: %d of %d rows from other collections (%d by the fine read), "
+          "left out (%.0f s)" % (len(looks), len(outside), sum(f is not None for *_x, f in looks), time.time() - t0),
+          flush=True)
+    drop = unread | {hit[0] for hit in looks}
     keep = [r for r in range(n) if r not in drop]
     if drop:                                         # leave the unreadable out: copy the kept rows into a new array
         src = FileRows.npy(part)
@@ -274,13 +437,21 @@ def pool(jobs):
             counts[it[0]] = counts.get(it[0], 0) + 1
             w.writerow([new, it[0], it[1], it[2]])
     meta = {"built": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": round(time.time() - t0, 1), "rows": len(keep),
-            "counts": counts, "unreadable": [[items[r][0], items[r][1], e] for r, e in bad]}
+            "counts": counts, "unreadable": [[items[r][0], items[r][1], e] for r, e in bad],
+            "nih_test_lookalikes": {"at": LOOKALIKE_AT, "side": LOOKALIKE_SIDE, "cuts": list(LOOKALIKE_CROPS), "mirrored": True,
+                                    "near_at": NEAR_AT, "fine_at": FINE_AT, "fine_side": FINE_SIDE, "cut_step": CROP_STEP,
+                                    "test_pictures": len(ti),
+                                    "left_out": stored if stored else
+                                    [[items[r][0], items[r][1], names[ti[a]], round(b, 5), c,
+                                      None if f is None else round(f, 5)] for r, b, a, c, f in looks],
+                                    "method": "stored list: %s" % leaks if leaks else "pixels"}}
     with open(POOL_JSON, "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=1)
     os.replace(POOL_CSV + ".part", POOL_CSV)         # the csv last
     for s, c in counts.items():
         print("  %-18s %7d" % (s, c))
-    print("total %d pictures, %d unreadable left out, %.0f s  (%s)" % (len(keep), len(bad), time.time() - t0, POOL), flush=True)
+    print("total %d pictures, %d unreadable and %d NIH test look-alikes left out, %.0f s  (%s)"
+          % (len(keep), len(bad), len(looks), time.time() - t0, POOL), flush=True)
 
 
 # ---------------------------------------------------------------- views, heads, loss (all on the card)
@@ -408,7 +579,7 @@ def save_trunk(net, path):
 
 
 def fit_ssl(reader, pix, out, fp, epochs, batch, cfg, until=None, keep_epoch=KEEP_EPOCH, view_px=VIEW, amp=False,
-            collapse_check=True, every_s=None, crash_at=None, say=print):
+            collapse_check=True, every_s=None, crash_at=None, say=print, led=None):
     """Trains (or continues from out/state.pt) up to epoch min(until, epochs); returns {"epoch", "loss", "z_std", "seconds",
     "collapsed", "finished"}. The cosine spans `epochs` whatever `until` says."""
     import torch
@@ -467,8 +638,12 @@ def fit_ssl(reader, pix, out, fp, epochs, batch, cfg, until=None, keep_epoch=KEE
         skip, order_saved, sums = 0, None, [0.0, 0.0]
         for rows, x, _y in reader.prefetch(pix, cache_row, labels, parts):
             loss, zs = train_step(m, opt, base, step, total_steps, x, g_dev, mean, sd, amp, pix.shape[-1], view_px)
+            if led is not None:
+                led.items(len(x), "pictures")
             tot += torch.stack([loss.double(), zs.double()])
             step += 1
+            if led is not None and step % 50 == 0:
+                led.point("train.loss@step", step, float(loss))
             done_b += 1
             if done_b < steps_ep and (every.due() or crash_at == step):
                 sums = tot.tolist()
@@ -479,6 +654,10 @@ def fit_ssl(reader, pix, out, fp, epochs, batch, cfg, until=None, keep_epoch=KEE
         loss_e, z_e = (tot / steps_ep).tolist()
         info.update(epoch=ep, loss=loss_e, z_std=z_e, seconds=info["seconds"] + time.time() - t0)
         say("  epoch %2d  loss %.4f  z_std %.5f (healthy %.5f)  %.0f s" % (ep, loss_e, z_e, 1 / math.sqrt(PROJ_DIM), time.time() - t0))
+        if led is not None:
+            secs_ep = time.time() - t0
+            led.point("train.loss", ep, loss_e).point("lr", ep, opt.param_groups[0]["lr"])
+            led.point("epoch_s", ep, secs_ep).point("items_per_s", ep, steps_ep * batch / secs_ep)
         if ep == keep_epoch:
             save_trunk(m.net, os.path.join(out, "trunk_e15.pt"))
         if ep == epochs:
@@ -502,8 +681,10 @@ def setup_card(reader, name):
 
 
 def open_pool():
-    if not (os.path.exists(POOL) and os.path.exists(POOL_CSV)):
+    if not (os.path.exists(POOL) and os.path.exists(POOL_CSV) and os.path.exists(POOL_JSON)):
         raise SystemExit("no pool at %s; build it with: python modalities/chest_xray/eval/simsiam.py pool" % POOL)
+    with open(POOL_JSON, encoding="utf-8") as f:
+        guard_pool_checked(json.load(f), POOL)
     return FileRows.npy(POOL)
 
 
@@ -521,7 +702,7 @@ def train(version, epochs, batch, until):
           "" if until is None else ", stopping after epoch %d" % until, amp), flush=True)
     with ledger.run("experiment", "ssl train v%d" % version) as led:
         led.settings_from({"epochs": epochs, "batch": batch, "until": until, "recipe": RECIPE})
-        info = fit_ssl(reader, pix, out, fp, epochs, batch, cfg, until=until, amp=amp)
+        info = fit_ssl(reader, pix, out, fp, epochs, batch, cfg, until=until, amp=amp, led=led)
         led.number("loss", info["loss"]).number("z_std", info["z_std"]).number("seconds", info["seconds"], "s")
         if reader.DEV.type == "cuda":
             peak, held = torch.cuda.max_memory_allocated() / 2 ** 30, torch.cuda.max_memory_reserved() / 2 ** 30
@@ -598,6 +779,31 @@ def selftest():
             raise AssertionError("%s let a test or non-train picture through" % fn.__name__)
     guard_nih(["a.png"], {"b.png"})
     guard_taix(np.array(["train", "val"]), [0])
+    # the look-alike check: a test picture re-packed under another name (shrunk to the pool's side, saved as JPEG) is
+    # found and matched to its source; a different picture is not; a pool json without the check is refused
+    import cv2
+    rng = np.random.default_rng(4)
+    fields = np.stack([cv2.GaussianBlur(rng.random((384, 384)).astype(np.float32), (0, 0), 24) for _ in range(3)])
+    fields = ((fields - fields.min()) / (fields.max() - fields.min()) * 255).astype(np.uint8)
+    ref = lookalike_refs(lambda i: fields[i], 2)
+    _ok, jpg = cv2.imencode(".jpg", cv2.resize(fields[1], (SIDE, SIDE), interpolation=cv2.INTER_AREA),
+                            [cv2.IMWRITE_JPEG_QUALITY, 75])
+    sq = lambda a: cv2.resize(np.asarray(a), (SIDE, SIDE), interpolation=cv2.INTER_AREA)  # noqa: E731
+    rows = np.stack([sq(fields[2]), cv2.imdecode(jpg, cv2.IMREAD_GRAYSCALE),
+                     sq(crop_back(fields[0], 0.07)),                                        # cut 7% from each side
+                     sq(crop_back(fields[1], 0.11))[:, ::-1],                               # cut 11% and mirrored
+                     sq(np.clip(255 * (fields[0] / 255.0) ** 0.6, 0, 255).astype(np.uint8))])  # contrast edited
+    hits = nih_lookalikes(rows, [0, 1, 2, 3, 4], ref, ref_pic=lambda a: fields[a])
+    assert [(h[0], h[2]) for h in hits] == [(1, 1), (2, 0), (3, 1), (4, 0)], hits
+    assert [h[0] for h in nih_lookalikes(rows, [0, 1, 2, 3, 4], ref)] == [h[0] for h in hits if h[4] is None]
+    for meta in (None, {"rows": 3, "counts": {}}, {"nih_test_lookalikes": {"left_out": []}}):
+        try:
+            guard_pool_checked(meta, "a pool")
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("a pool without the NIH look-alike check (cuts, mirrors, fine read) was let through")
+    guard_pool_checked({"nih_test_lookalikes": {"left_out": [], "fine_at": FINE_AT}}, "a pool")
     # a 16-bit PNG with values above 255 is windowed, not clipped
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "x.png")
@@ -656,6 +862,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("pool")
     p.add_argument("--jobs", type=int, default=min(12, os.cpu_count() or 1))
+    p.add_argument("--sources", default="all", help="all, or nih (NIH's development pictures only)")
+    p.add_argument("--leaks", default=None, help="an earlier pool's json: drop the look-alikes it lists (a box without NIH's test pictures)")
     b = sub.add_parser("bench")
     b.add_argument("--batch", type=int, default=128)
     b.add_argument("--steps", type=int, default=30)
@@ -669,7 +877,7 @@ def main():
     if a.cmd == "selftest":
         selftest()
     elif a.cmd == "pool":
-        pool(a.jobs)
+        pool(a.jobs, a.sources, a.leaks)
     elif a.cmd == "bench":
         bench(a.batch, a.steps)
     else:

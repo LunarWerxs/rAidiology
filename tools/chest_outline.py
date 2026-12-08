@@ -132,7 +132,7 @@ def new_net(px):
     return OutlineNet(grid_side(px)).to(DEV)
 
 
-def train_fold(df, pix, cache_row, target, usable, fold, epochs, batch):
+def train_fold(df, pix, cache_row, target, usable, fold, epochs, batch, led=None):
     px = pix.shape[-1]
     fold_of = df.fold.to_numpy()
     tr_all = np.flatnonzero(fold_of != fold)
@@ -169,6 +169,8 @@ def train_fold(df, pix, cache_row, target, usable, fold, epochs, batch):
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
+            if led is not None:
+                led.items(len(rows), "pictures")
             total += loss.detach().double() * len(rows)
         sched.step()
         err = float(point_error(points(net, pix, cache_row, target, val, mean, sd, batch), target[val]).mean())
@@ -237,7 +239,7 @@ def train(version, epochs, batch, folds):
                 pred = points(net, pix, cache_row, target, rows, mean, sd, batch)
                 print("fold %d: resumed from %s (no training)" % (k, path), flush=True)
             else:
-                net, info, rows = train_fold(df, pix, cache_row, target, usable, k, epochs, batch)
+                net, info, rows = train_fold(df, pix, cache_row, target, usable, k, epochs, batch, led=led)
                 mean = torch.tensor(info["mean"], dtype=torch.float32, device=DEV)
                 sd = torch.tensor(info["sd"], dtype=torch.float32, device=DEV)
                 pred = points(net, pix, cache_row, target, rows, mean, sd, batch)

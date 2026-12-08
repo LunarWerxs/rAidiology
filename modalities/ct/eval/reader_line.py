@@ -129,9 +129,23 @@ def scope(scores, luna):
     return pairs, {u: codes[p] for u, p in pat.items()}
 
 
-def report(cand, column, name, boot, seed, tag, led=None):
+def keys_scores(cache=None):
+    """The answer keys and the doctors' per-pair scores. With a cache folder they are read from it when it holds them
+    (a fleet box has no LIDC XML or DICOM headers), else built from the marks and written there."""
+    kp, sp = (os.path.join(cache, "keys.csv"), os.path.join(cache, "scores.csv")) if cache else (None, None)
+    if cache and os.path.exists(kp) and os.path.exists(sp):
+        return pd.read_csv(kp, dtype={"series_uid": str}), pd.read_csv(sp, dtype={"series_uid": str})
     mk, sc = lr.load_marks()
     keys, scores = lr.run(mk, sc)
+    if cache:
+        os.makedirs(cache, exist_ok=True)
+        keys.to_csv(kp, index=False)
+        scores.to_csv(sp, index=False)
+    return keys, scores
+
+
+def report(cand, column, name, boot, seed, tag, led=None, cache=None):
+    keys, scores = keys_scores(cache)
     luna = set(pd.read_csv(lr.LUNA_SUBSETS).seriesuid)
     pairs, pat_code = scope(scores, luna)
     n_pairs, n_pat = len(pairs), len(set(pat_code.values()))
@@ -293,6 +307,7 @@ def main():
     ap.add_argument("--name", default=None)
     ap.add_argument("--boot", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--cache", help="folder holding keys.csv and scores.csv (built there when absent)")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     if a.selftest:
@@ -305,7 +320,7 @@ def main():
     name = a.name or tag
     with ledger.run("measurement", "reader line of " + name) as led:
         led.settings_from({"candidates": p, "column": a.column, "boot": a.boot, "seed": a.seed})
-        report(cand, a.column, name, a.boot, a.seed, tag, led)
+        report(cand, a.column, name, a.boot, a.seed, tag, led, a.cache)
 
 
 if __name__ == "__main__":

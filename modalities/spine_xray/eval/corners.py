@@ -30,6 +30,7 @@ nothing in the picture, not even its size. `base_size` is a stronger one for con
 spread and centroid taken as shares of the image's own width and height.
 
 Usage: python corners.py train --view AP|LA --version N [--folds 0] [--epochs 80] [--set key=<json> ...]
+       python corners.py train --view AP|LA --version N --kill-ref V --kill-step S [--kill-margin M]
        python corners.py eval  --view AP|LA --version N [--folds 0]
        python corners.py compare --view AP|LA --a N --b M [--folds 0]     (paired, B minus A)
 Setting init="chest-v103" (--set init=\"chest-v103\" with --set widths=[32,64,128,256,256]) starts the encoder from the chest
@@ -37,7 +38,9 @@ reader's trunk (the one place this stops being "from scratch"; our own weights, 
 Setting landmark_fold=K (idea 119, 2026-10-08; needs extra_landmarks=true and --view LA): the landmark set's fold K never
 trains; the other four folds' pictures join every BUU fold's training, prepared without their labels (landmarks_test.py
 training_set: read and oriented as the test reads them, points through the same frames).
-Outputs: <WORK>/eval/spine_xray/corners-v<N>/
+Outputs: <WORK>/eval/spine_xray/corners-v<N>/; each fold also writes <view>-fold<k>.curve.json beside its npz and
+model, the learning curve the kill line of a later version is judged against (--kill-ref, docs/efficiency/README.md in the CrAInium,
+"The one-hour probe").
 """
 import argparse
 import copy
@@ -96,9 +99,13 @@ SETTINGS = {
     "seed": 0,
     "extra_landmarks": False,   # side view only: add the spondylolisthesis-landmarks pictures to every fold's training
     "init": None,               # "chest-v103": start the encoder from our NIH chest reader's trunk (needs widths [32, 64, 128, 256, 256])
+    "landmark_repeat": 1,       # idea 175: how many times the landmark pictures enter an epoch's order (1 = as before)
+    "honduras_repeat": None,    # idea 177: how many times the Honduran landmark pictures enter an epoch (None = as landmark_repeat)
     "landmark_fold": None,      # idea 119: 0 to 4, the landmark set's fold kept out of training (needs extra_landmarks, LA)
 }
-INITS = {"chest-v103": os.path.join(paths.WORK, "eval", "chest", "reader-v103", "fold0.pt")}
+INITS = {"chest-v103": os.path.join(paths.WORK, "eval", "chest", "reader-v103", "fold0.pt"),
+         "nhanes-ssl-v1": os.path.join(paths.WORK, "eval", "spine_xray", "nhanes-ssl-v1", "trunk.pt")}
+TRUNK_INITS = ("nhanes-ssl-v1",)   # INITS saved as this U-Net's own stem and encoder (nhanes_ssl.py): load_trunk_init copies them whole
 CHEST_WIDTHS = [32, 64, 128, 256, 256]
 HELP = {
     "height": "canvas height, pixels", "width": "canvas width, pixels", "epochs": "passes over the training images",
@@ -112,8 +119,10 @@ HELP = {
     "extra_landmarks": "side view only: train on the spondylolisthesis-landmarks pictures too (landmarks.py; scaled to BUU's vertebra "
                        "size, on the same canvas, in every fold's training and never held out; points the set lacks are masked "
                        "out of both losses); off = nothing changes, fingerprint included",
-    "init": "start the encoder from our own NIH chest reader's trunk: \"chest-v103\" (widths must be [32, 64, 128, 256, 256]; "
+    "init": "start the encoder from our own NIH chest reader's trunk: \"chest-v103\" (widths must be [32, 64, 128, 256, 256]); \"nhanes-ssl-v1\" (NHANES II films, nhanes_ssl.py; widths must be [32, 48, 96, 160, 256]; "
             "decoder and head fresh); absent = from scratch, fingerprint unchanged",
+    "landmark_repeat": "idea 175: the landmark pictures (the Honduran films among them, the weak spot) enter each epoch this many times; 1 = nothing changes, fingerprint included",
+    "honduras_repeat": "idea 177: the Honduran landmark pictures enter each epoch this many times, the BUU-patient landmark pictures by landmark_repeat; needs extra_landmarks=true and --view LA; off (null) = nothing changes, fingerprint included",
     "landmark_fold": "idea 119: landmark set fold K (0-4) never trains, the other folds do, prepared without labels; needs "
                      "extra_landmarks=true and --view LA; off (null) = nothing changes, fingerprint included",
 }
@@ -361,15 +370,45 @@ def load_chest_init(net, name, say=print, path=None, widths=None):
     return len(new)
 
 
-def _split(data, fold):
-    """The training rows (BUU-LSPINE's other folds, plus any landmark pictures past n_real) and the held-out rows."""
+def load_trunk_init(net, name, say=print, path=None):
+    """Copy a trunk saved as this U-Net's own stem and encoder (checkpoint key `state`, keys trunk.stem.* and trunk.enc.*;
+    nhanes_ssl.py) into the net: every stem and encoder tensor, the decoder and head as built. Exits when a tensor is
+    missing or its shape (the widths) does not fit. Returns the number of tensors copied."""
+    path = path or INITS[name]
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    if "state" not in ck:
+        sys.exit("init %s: %s has no `state` key; keys found: %s" % (name, path, ", ".join(sorted(map(str, ck)))))
+    src, have, new = ck["state"], net.state_dict(), {}
+    for k in have:
+        if not k.startswith(("stem.", "enc.")):
+            continue
+        sk = "trunk." + k
+        if sk not in src:
+            sys.exit("init %s: %s lacks %s" % (name, path, sk))
+        if tuple(have[k].shape) != tuple(src[sk].shape):
+            sys.exit("init %s: %s is %s in %s but %s in the net: the encoder widths differ"
+                     % (name, sk, tuple(src[sk].shape), path, tuple(have[k].shape)))
+        new[k] = src[sk]
+    with torch.no_grad():
+        net.load_state_dict(new, strict=False)
+    say("init %s: %d tensors copied from %s, decoder and head fresh" % (name, len(new), path))
+    return len(new)
+
+
+def _split(data, fold, repeat=1, honduras_repeat=None):
+    """The training rows (BUU-LSPINE's other folds, but not a held-out patient's twin film, buu.SAME_FILM; plus any
+    landmark pictures past n_real) and the held-out rows. honduras_repeat (idea 177): the Honduran landmark pictures
+    enter the epoch this many times instead of `repeat`; None = nothing changes."""
     n_real = data.get("n_real", len(data["ids"]))      # rows past n_real are landmark pictures: training only
     folds = buu.folds_of(data["ids"][:n_real])
-    tr = np.where(folds != fold)[0]
+    tr = np.where((folds != fold) & ~buu.never_trained(data["ids"][:n_real], fold))[0]
     te = np.where(folds == fold)[0]
     n_extra = len(data["pts"]) - n_real
-    if n_extra:
-        tr = np.concatenate([tr, np.arange(n_real, n_real + n_extra)])
+    if n_extra and honduras_repeat is not None:   # idea 177: per-row repeats, Honduran rows by honduras_repeat
+        rep = np.where(data["extra_honduras"], int(honduras_repeat), max(int(repeat), 1))
+        tr = np.concatenate([tr, np.repeat(np.arange(n_real, n_real + n_extra), rep)])
+    elif n_extra:
+        tr = np.concatenate([tr] + [np.arange(n_real, n_real + n_extra)] * max(int(repeat), 1))   # idea 175: landmark_repeat
     return n_real, n_extra, tr, te
 
 
@@ -388,7 +427,7 @@ def _start_net(o, fold, pix, pts, tr):
     torch.manual_seed(o["seed"] + fold)
     net = UNet(o["widths"], pts.shape[1]).to(DEV)
     if o.get("init"):
-        load_chest_init(net, o["init"])
+        (load_trunk_init if o["init"] in TRUNK_INITS else load_chest_init)(net, o["init"])
     opt = torch.optim.AdamW(net.parameters(), lr=o["lr"], weight_decay=o["weight_decay"])
     per_epoch = len(tr) // o["batch"]
     total = o["epochs"] * per_epoch
@@ -399,28 +438,27 @@ def _start_net(o, fold, pix, pts, tr):
 
 
 def _resume(o, fold, partial, fp, net, opt, sched, gens):
-    """Continues a partial checkpoint whose fingerprint matches, if there is one. Returns where to start: the epoch, the
-    step, the epoch's saved order, the epoch times, the loss sums so far and the seconds already spent."""
-    PROBE.clear()
-    PROBE.update(steps_run=0, resumed_epoch=None)
+    """Continues a partial checkpoint whose fingerprint matches, if there is one. Returns where to start: the epoch,
+    the step, the epoch's saved order, the epoch times, the loss sums so far, the seconds already spent and the
+    learning-curve points saved with them."""
     ck = ckpt.load_partial(partial, fp) if partial else None
     if ck is None or not 1 <= ck["epoch"] <= o["epochs"] + 1:
-        return 1, 0, None, [], (0.0, 0.0), 0.0
+        return 1, 0, None, [], (0.0, 0.0), 0.0, []
     restore_progress(ck, net, opt, sched, gens)
     start_ep, start_s, order_saved, took, sums = ck["epoch"], ck["step"], ck["order"], ck["took"], ck["sums"]
     prior = ck["seconds"]
     PROBE.update(resumed_epoch=start_ep, opt=copy.deepcopy(opt.state_dict()), sched=copy.deepcopy(sched.state_dict()))
     print("fold %d: resumed mid-fold at epoch %d of %d (partial checkpoint)" % (fold, start_ep, o["epochs"]), flush=True)
-    return start_ep, start_s, order_saved, took, sums, prior
+    return start_ep, start_s, order_saved, took, sums, prior, ck.get("curve", [])
 
 
 class _FoldTrainer:
     """train_fold's training loop: the state it used to keep in locals, with each epoch and step as a method. Same calls
     in the same order, so the same draws, weights, checkpoints, prints and PROBE values."""
 
-    def __init__(self, view, data, fold, o, pace, partial, fp):
+    def __init__(self, view, data, fold, o, pace, partial, fp, kill=None, line=None, led=None):
         self.view, self.o, self.fold, self.pace, self.partial, self.fp = view, o, fold, pace, partial, fp
-        self.n_real, self.n_extra, self.tr, self.te = _split(data, fold)
+        self.n_real, self.n_extra, self.tr, self.te = _split(data, fold, o.get("landmark_repeat", 1), o.get("honduras_repeat"))
         self.pix, self.pts, self.mask = _device_data(data)
         self.mean, self.sd, self.net, self.opt, self.sched, self.per_epoch = _start_net(o, fold, self.pix, self.pts, self.tr)
         self.g_cpu = torch.Generator().manual_seed(o["seed"] + fold)
@@ -428,8 +466,11 @@ class _FoldTrainer:
         print("fold %d: train %d, held out %d, %d steps an epoch" % (fold, len(self.tr), len(self.te), self.per_epoch), flush=True)
         if self.n_extra:
             print("fold %d: %d extra landmark pictures trained on" % (fold, self.n_extra), flush=True)
-        self.start_ep, self.start_s, self.order_saved, self.took, self.sums, self.prior = _resume(
+        self.start_ep, self.start_s, self.order_saved, self.took, self.sums, self.prior, self.curve = _resume(
             o, fold, partial, fp, self.net, self.opt, self.sched, [self.g_cpu, self.g_dev])
+        self.scale_te, self.offset_te = data["scale"][self.te], data["offset"][self.te]
+        self.truth_te = ((data["pts"][self.te] - self.offset_te[:, None, :]) / self.scale_te[:, None, :]).astype(np.float32)
+        self.kill, self.line, self.led = (dict(kill) if kill else None), line, led
         self.every, self.t_fold = ckpt.Every(), time.time()
 
     def run(self):
@@ -449,8 +490,25 @@ class _FoldTrainer:
                 self._save_mid(ep, s + 1, order, tot_loss, tot_px)
         self.took.append(time.time() - t0)
         self._report(ep, tot_loss, tot_px)
+        miss = self._curve_point(ep)
+        self._record(ep, tot_loss, miss)
         if self.partial and ep < self.o["epochs"]:
             self._save_end(ep)
+        self._judge(ep, miss)
+
+    def _record(self, ep, tot_loss, miss):
+        """The ledger's curve for this epoch: the held-out corner miss and the epoch's seconds on every epoch, and the
+        mean training loss on the epochs _report already reads it on (reading it elsewhere would be a new sync on the
+        card). All of it is a value the loop already has; a failed record drops the points, never the fold."""
+        if self.led is None:
+            return
+        try:
+            self.led.point("val.px", ep, miss)
+            self.led.point("epoch_s", ep, self.took[-1])
+            if ep == 1 or ep % 5 == 0 or ep == self.o["epochs"]:
+                self.led.point("train.loss", ep, float(tot_loss) / self.per_epoch)
+        except Exception:
+            pass
 
     def _epoch_start(self, ep):
         if ep == self.start_ep and self.order_saved is not None:           # the epoch's draw was made before the save
@@ -474,6 +532,8 @@ class _FoldTrainer:
         loss.backward()
         self.opt.step()
         self.sched.step()
+        if self.led is not None:
+            self.led.items(len(rows), "crops")
         tot_loss, tot_px = tot_loss + loss.detach(), tot_px + px.detach()
         if DEV.type == "cuda" and (s + 1) % 8 == 0:
             torch.cuda.synchronize()
@@ -487,26 +547,66 @@ class _FoldTrainer:
 
     def _save_mid(self, ep, step, order, tot_loss, tot_px):
         save_progress(self.partial, self.fp, self.net, self.opt, self.sched, [self.g_cpu, self.g_dev], epoch=ep, step=step,
-                      order=order, took=self.took, sums=(float(tot_loss), float(tot_px)),
+                      order=order, took=self.took, sums=(float(tot_loss), float(tot_px)), curve=self.curve,
                       seconds=self.prior + time.time() - self.t_fold)
         self.every.mark()
         foldck.stop_after("%d.%d" % (ep, step))
 
     def _save_end(self, ep):
         save_progress(self.partial, self.fp, self.net, self.opt, self.sched, [self.g_cpu, self.g_dev], epoch=ep + 1, step=0,
-                      order=None, took=self.took, sums=(0.0, 0.0), seconds=self.prior + time.time() - self.t_fold)
+                      order=None, took=self.took, sums=(0.0, 0.0), curve=self.curve,
+                      seconds=self.prior + time.time() - self.t_fold)
         self.every.mark()
         foldck.stop_after(ep)
 
+    def _curve_point(self, ep):
+        """The fold's learning curve: the held-out corner miss train_fold ends on, read off the net as it stands at the
+        end of every epoch (predict, then the canvas coordinates back to original pixels, the same number the final
+        score is). The look draws nothing and runs after the epoch's own seconds are in `took`, so the training
+        stream, the weights and the epoch times are untouched; it runs before the epoch's save, so a resumed fold's
+        curve has every point."""
+        pred = predict(self.net, self.pix, self.te, self.mean, self.sd, max(self.o["batch"], 8))
+        pred_o = ((pred - self.offset_te[:, None, :]) / self.scale_te[:, None, :]).astype(np.float32)
+        miss = float(np.linalg.norm(pred_o - self.truth_te, axis=-1).mean())
+        self.curve.append({"epoch": ep, "seconds": round(self.prior + time.time() - self.t_fold, 1), "miss_px": miss})
+        print("  fold %d epoch %d (%.0f s): %.2f px corner miss on %d held-out image(s)"
+              % (self.fold, ep, self.prior + time.time() - self.t_fold, miss, len(self.te)), flush=True)
+        return miss
 
-def train_fold(view, data, fold, o, pace, partial=None, fp=None):
+    def _judge(self, ep, miss):
+        """With a kill line, the first curve point at the kill epoch or later is judged: behind the reference by more
+        than the margin, the fold stops here (its last partial is kept); within it, it trains on. The margin goes to
+        the ledger either way (the one-hour probe, docs/efficiency/README.md in the CrAInium)."""
+        if self.line is not None and ep >= self.kill["step"] and miss == miss:
+            bar = self.line["miss_px"] + self.kill["margin"]     # lower is better: behind is above the bar
+            said = ("fold %d at epoch %d (%.0f s): %.2f px on the held-out images, against %.2f px (version %d's %s "
+                    "%.2f px, plus %g)"
+                    % (self.fold, ep, self.prior + time.time() - self.t_fold, miss, bar, self.kill["ref"],
+                       "finished curve" if self.line["end"] else "curve at epoch %d" % self.line["epoch"],
+                       self.line["miss_px"], self.kill["margin"]))
+            if self.led is not None:
+                self.led.number("kill_line_margin", bar - miss)  # positive is ahead, as the CT kill line records it
+            if miss > bar:
+                PROBE["killed"] = ep
+                raise SystemExit("KILLED by its kill line: " + said)
+            print("  kill line passed: " + said, flush=True)
+            self.line = None
+
+
+def train_fold(view, data, fold, o, pace, partial=None, fp=None, kill=None, led=None):
     """With `partial` (a path) and `fp`, a partial checkpoint is saved after every epoch and, inside a long epoch,
-    whenever core.ckpt.Every is due (300 s); a partial with the same fingerprint is continued from."""
-    t = _FoldTrainer(view, data, fold, o, pace, partial, fp)
+    whenever core.ckpt.Every is due (300 s); a partial with the same fingerprint is continued from, the learning
+    curve with it. With `kill`, the fold is judged at its first curve point at the kill epoch or later against
+    version kill["ref"]'s curve (kill_reference) and stops there when it is behind; the margin goes to `led`
+    either way. Returns the net, the fold's info, the held-out rows, the corners, the baselines and the curve."""
+    PROBE.clear()
+    PROBE.update(steps_run=0, resumed_epoch=None, killed=None)
+    line = kill_reference(kill, view, fold, data, o)
+    t = _FoldTrainer(view, data, fold, o, pace, partial, fp, kill=kill, line=line, led=led)
     t.run()
     n_real, n_extra, tr, te = t.n_real, t.n_extra, t.tr, t.te
     pred = predict(t.net, t.pix, te, t.mean, t.sd, max(o["batch"], 8))
-    scale, offset = data["scale"][te], data["offset"][te]
+    scale, offset = t.scale_te, t.offset_te
     pred_o = ((pred - offset[:, None, :]) / scale[:, None, :]).astype(np.float32)
     truth_o = ((data["pts"][te] - offset[:, None, :]) / scale[:, None, :]).astype(np.float32)
     size = data["size"].astype(np.float64)
@@ -517,7 +617,52 @@ def train_fold(view, data, fold, o, pace, partial=None, fp=None):
             "epoch_seconds": [round(v, 2) for v in t.took]}
     if n_extra:
         info["extra_images"] = int(n_extra)
-    return t.net, info, te, pred_o, truth_o, base, base_size
+    return t.net, info, te, pred_o, truth_o, base, base_size, t.curve
+
+
+def kill_reference(kill, view, fold, data, o):
+    """The point fold `fold` has to reach by epoch kill["step"] ({epoch, miss_px, end}), from version kill["ref"]'s
+    curve file (<view>-fold<k>.curve.json in its out_dir); None with no kill line. Corner miss is lower is better; the
+    fold has to reach the reference's point at the same epoch. An init here (chest-v103, nhanes-ssl-v1) is a pretrained
+    encoder under a fresh decoder and head, a new run rather than one continued from a corners version, so it is judged
+    at the same epoch too (end stays False; the finished-curve rule is for continued runs, which corners has none of).
+    Refused when the two curves are not like for like: the reference has no curve for the fold, drew it on other
+    held-out rows, ran its schedule over another number of epochs (the same epoch would sit at another learning rate),
+    or has no point at the kill epoch or before."""
+    if not kill:
+        return None
+    f = os.path.join(out_dir(kill["ref"]), "%s-fold%d.curve.json" % (view, fold))
+    if not os.path.exists(f):
+        raise SystemExit("--kill-ref %d has no learning curve for fold %d (%s does not exist); train it first"
+                         % (kill["ref"], fold, f))
+    got = json.load(open(f, encoding="utf-8"))
+    held = [str(i) for i in data["ids"][_split(data, fold)[3]]]
+    if [str(i) for i in got.get("held_ids", [])] != held:
+        raise SystemExit("--kill-ref %d drew fold %d's curve on other held-out rows: not like for like"
+                         % (kill["ref"], fold))
+    if got.get("epochs") != o["epochs"]:
+        raise SystemExit("--kill-ref %d ran fold %d's schedule over %s epochs and this fold's runs over %d: the same "
+                         "epoch sits at another learning rate, not like for like"
+                         % (kill["ref"], fold, got.get("epochs"), o["epochs"]))
+    points = [p for p in got.get("curve", []) if p["miss_px"] == p["miss_px"]]   # a lost look (NaN) is passed over
+    end = False
+    at = [p for p in points if p["epoch"] <= kill["step"]]
+    if not at:
+        raise SystemExit("--kill-ref %d has no curve point at epoch %d or before for fold %d"
+                         % (kill["ref"], kill["step"], fold))
+    if kill["step"] > o["epochs"]:
+        raise SystemExit("--kill-step %d is past the %d epochs fold %d trains: it would never be judged"
+                         % (kill["step"], o["epochs"], fold))
+    return dict(at[-1], end=end)
+
+
+def write_curve(d, view, k, ids, curve, epochs):
+    """The fold's learning curve, beside its npz and model: the held-out corner miss at the end of every epoch, with
+    the epoch, the seconds spent, the rows it was read on and the epochs its schedule ran over (what a later version's
+    kill line is judged against). It is no training setting, so it is not in the fingerprint."""
+    with open(os.path.join(d, "%s-fold%d.curve.json" % (view, k)), "w", encoding="utf-8") as f:
+        json.dump({"name": "spine_xray-corners", "view": view, "fold": k, "epochs": epochs,
+                   "held_ids": [str(i) for i in ids], "curve": curve}, f, indent=1)
 
 
 def write_fold(d, view, k, o, fingerprint, ids, net, info, pred, truth, base, base_size, partial):
@@ -531,6 +676,8 @@ def write_fold(d, view, k, o, fingerprint, ids, net, info, pred, truth, base, ba
 
 def check_landmark_fold(view, o):
     """idea 119: landmark_fold (None, or 0 to 4) needs extra_landmarks on the side view."""
+    if o.get("honduras_repeat") is not None and (not o.get("extra_landmarks") or view != "LA"):   # idea 177
+        raise SystemExit("honduras_repeat needs extra_landmarks=true and --view LA")
     k = o.get("landmark_fold")
     if k is None:
         return
@@ -543,7 +690,7 @@ def check_landmark_fold(view, o):
 def fingerprint_settings(o):
     """The settings the fingerprint carries. A setting that is off is left out, so versions trained before it existed
     still match; landmark_fold 0 is a fold (on), only None is off (idea 119)."""
-    return {k: v for k, v in o.items() if not (k in ("extra_landmarks", "init") and not v) and not (k == "landmark_fold" and v is None)}
+    return {k: v for k, v in o.items() if not (k in ("extra_landmarks", "init") and not v) and not (k == "landmark_fold" and v is None) and not (k == "landmark_repeat" and v == 1) and not (k == "honduras_repeat" and v is None)}
 
 
 def with_landmarks(data, view, o):
@@ -569,12 +716,16 @@ def with_landmarks(data, view, o):
     out["pts"] = np.concatenate([data["pts"], np.where(have[..., None], pts_e, 0.0).astype(data["pts"].dtype)])
     out["mask"] = np.concatenate([np.ones(data["pts"].shape[:2], bool), have])
     out["n_real"] = n
+    if o.get("honduras_repeat") is not None:   # idea 177: which landmark rows are Honduran films (the source of each picture)
+        if len(_recs) != len(pix_e):
+            raise SystemExit("honduras_repeat: %d records for %d pictures" % (len(_recs), len(pix_e)))
+        out["extra_honduras"] = np.array([r["source"] == "honduras" for r in _recs], bool)
     print("extra_landmarks: %d landmark pictures on the %dx%d canvas, %d of %d points present"
           % (len(pix_e), o["height"], o["width"], int(have.sum()), have.size), flush=True)
     return out
 
 
-def train(view, version, folds, settings):
+def train(view, version, folds, settings, kill=None):
     o = {**SETTINGS, **settings}
     check_landmark_fold(view, o)
     card.require_card(DEV, torch)
@@ -600,9 +751,11 @@ def train(view, version, folds, settings):
         with ledger.run("corners", "train %s fold %d v%d" % (view, k, version)) as led:
             led.settings_from({"view": view, "settings": o})
             partial = os.path.join(d, "%s-fold%d.partial.pt" % (view, k))
-            net, info, te, pred, truth, base, base_size = train_fold(view, data, k, o, polite.Pace(), partial,
-                                                                     fingerprint + "|fold%d" % k)
+            net, info, te, pred, truth, base, base_size, curve = train_fold(view, data, k, o, polite.Pace(), partial,
+                                                                            fingerprint + "|fold%d" % k,
+                                                                            kill=kill, led=led)
             write_fold(d, view, k, o, fingerprint, data["ids"][te], net, info, pred, truth, base, base_size, partial)
+            write_curve(d, view, k, data["ids"][te], curve, o["epochs"])
             miss = np.linalg.norm(pred - truth, axis=-1).mean()
             miss_b = np.linalg.norm(base - truth, axis=-1).mean()
             led.number("corner_miss_px", miss, "px").number("baseline_miss_px", miss_b, "px")
@@ -854,6 +1007,66 @@ def landmark_fold_checks():
     print("corners landmark_fold checks ok")
 
 
+def kill_checks(root, data, o):
+    """The one-hour probe (docs/efficiency/README.md in the CrAInium), CPU and seconds: a fold behind the reference's curve at the
+    judged epoch is killed, level within the margin trains on, and a reference without the fold's curve or with one
+    on other held-out rows is refused before any training. The reference's curve is written by hand around the
+    judged run's own point, so the verdicts are exact and not a matter of luck."""
+    import contextlib
+    import io
+    held = [str(i) for i in data["ids"][_split(data, 0)[3]]]
+    o3 = {**o, "epochs": 3}
+    _net, _info, _te, _pred, _truth, _base, _bs, curve = train_fold("LA", data, 0, o3, _NoPace(), None, "fp|kill0")
+    mine = curve[1]["miss_px"]                     # epoch 2's point: the run is deterministic, so this is its value
+    was = globals()["out_dir"]
+    globals()["out_dir"] = lambda version: os.path.join(root, "v%d" % version)
+
+    def reference(ref, curve_points, rows=None, ref_epochs=None):
+        d = os.path.join(root, "v%d" % ref)
+        os.makedirs(d, exist_ok=True)
+        write_curve(d, "LA", 0, held if rows is None else rows, curve_points, ref_epochs or o3["epochs"])
+
+    def judged(kill):
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                train_fold("LA", data, 0, o3, _NoPace(), None, "fp|kill", kill=kill)
+            said = buf.getvalue()
+        except SystemExit as e:
+            said = str(e) + "\n" + buf.getvalue()
+        return said, PROBE["steps_run"]
+
+    try:
+        per = len(_split(data, 0)[2]) // o3["batch"]
+        reference(71, [{"epoch": 2, "seconds": 1.0, "miss_px": mine - 0.5}])
+        said, steps = judged({"ref": 71, "step": 2, "margin": 0.01})
+        assert PROBE["killed"] == 2 and steps == 2 * per, (PROBE, steps)
+        assert "KILLED by its kill line" in said, said
+        reference(72, [{"epoch": 2, "seconds": 1.0, "miss_px": mine + 0.05}])
+        said, steps = judged({"ref": 72, "step": 2, "margin": 0.5})
+        assert PROBE["killed"] is None and steps == 3 * per, (PROBE, steps)
+        assert "kill line passed" in said, said
+        reference(73, [{"epoch": 2, "seconds": 1.0, "miss_px": mine}], rows=["elsewhere"])
+        said, steps = judged({"ref": 73, "step": 2, "margin": 0.0})
+        assert "not like for like" in said and steps == 0, (said, steps)
+        os.makedirs(os.path.join(root, "v74"), exist_ok=True)      # a version without the fold's curve at all
+        said, steps = judged({"ref": 74, "step": 2, "margin": 0.0})
+        assert "no learning curve for fold 0" in said and steps == 0, (said, steps)
+        # an init is a pretrained encoder under a fresh decoder and head, not a continued corners version: it is judged
+        # at the kill epoch like a run from scratch, never against the reference's finished curve
+        reference(75, [{"epoch": 2, "seconds": 1.0, "miss_px": mine + 9.0},
+                       {"epoch": 3, "seconds": 2.0, "miss_px": mine - 1.0}])
+        line = kill_reference({"ref": 75, "step": 2, "margin": 0.0}, "LA", 0, data, {**o3, "init": "nhanes-ssl-v1"})
+        assert not line["end"] and line["epoch"] == 2 and line["miss_px"] == mine + 9.0, line
+        # a reference whose schedule ran over another number of epochs is refused: its epoch 2 sits at another rate
+        reference(76, [{"epoch": 2, "seconds": 1.0, "miss_px": mine}], ref_epochs=6)
+        said, steps = judged({"ref": 76, "step": 2, "margin": 0.0})
+        assert "not like for like" in said and "over 6 epochs" in said and steps == 0, (said, steps)
+    finally:
+        globals()["out_dir"] = was
+    print("corners kill line checks ok")
+
+
 def selftest():
     """CPU, synthetic tiny images, seconds: python corners.py selftest (with CUDA_VISIBLE_DEVICES empty)."""
     import shutil
@@ -876,14 +1089,16 @@ def selftest():
         else:
             os.environ.pop("RAIDIOLOGY_CKPT_SELFTEST_STOP", None)
         partial = os.path.join(root, name + ".partial.pt")
-        net, info, te, pred, truth, base, base_size = train_fold("LA", data, 0, o, _NoPace(), partial, "fp|fold0")
+        net, info, te, pred, truth, base, base_size, curve = train_fold("LA", data, 0, o, _NoPace(), partial, "fp|fold0")
         os.makedirs(os.path.join(root, name), exist_ok=True)
         write_fold(os.path.join(root, name), "LA", 0, o, "fp", data["ids"][te], net, info, pred, truth, base, base_size,
                    partial)
+        write_curve(os.path.join(root, name), "LA", 0, data["ids"][te], curve, o["epochs"])
         return net
 
     try:
         resume_checks("corners", run, root, o["epochs"], PROBE)
+        kill_checks(root, data, o)
     finally:
         buu.folds_of = was
         os.environ.pop("RAIDIOLOGY_CKPT_SELFTEST_STOP", None)
@@ -900,6 +1115,14 @@ def main():
     t.add_argument("--version", type=int, required=True)
     t.add_argument("--folds", default="0", help="'all' or comma-separated fold numbers (default 0)")
     t.add_argument("--epochs", type=int, default=None)
+    t.add_argument("--kill-ref", dest="kill_ref", type=int,
+                   help="the one-hour probe (docs/efficiency/README.md in the CrAInium): stop each fold at --kill-step when its "
+                        "learning curve is behind this version's (its finished curve when the recipe has init, "
+                        "else its curve at the same epoch)")
+    t.add_argument("--kill-step", dest="kill_step", type=int,
+                   help="the epoch to judge at, about an hour in (the curve's unit is epochs, one point an epoch)")
+    t.add_argument("--kill-margin", dest="kill_margin", type=float, default=0.0,
+                   help="how far behind the reference the curve may be and still go on (corner miss in px, default 0)")
     t.add_argument("--set", action="append", default=[], metavar="key=<json>",
                    help="override: " + "; ".join("%s (%s)" % (k, v) for k, v in HELP.items()))
     e = sub.add_parser("eval", help="mean corner miss against the baseline, with the verdict")
@@ -918,7 +1141,10 @@ def main():
         s = parse_sets(a.set)
         if a.epochs is not None:
             s["epochs"] = a.epochs
-        train(a.view, a.version, parse_folds(a.folds), s)
+        if (a.kill_ref is None) != (a.kill_step is None):
+            raise SystemExit("--kill-ref and --kill-step go together")
+        train(a.view, a.version, parse_folds(a.folds), s,
+              None if a.kill_ref is None else {"ref": a.kill_ref, "step": a.kill_step, "margin": a.kill_margin})
     elif a.cmd == "compare":
         compare(a.view, a.a, a.b, parse_folds(a.folds))
     else:
