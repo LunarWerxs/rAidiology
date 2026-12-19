@@ -7,6 +7,7 @@
 <p align="center">A free scan viewer that runs in your browser, with seven research models. Free for personal use, schools, charities and public research under PolyForm Noncommercial 1.0.0; companies buy a licence.</p>
 
 <p align="center">
+  <a href="https://raidiology.lunarwerx.com/"><img alt="Website" src="https://img.shields.io/badge/website-raidiology.lunarwerx.com-2e7df6"></a>
   <a href="LICENSE"><img alt="License: PolyForm Noncommercial 1.0.0" src="https://img.shields.io/badge/license-PolyForm_Noncommercial_1.0.0-blue"></a>
   <a href="https://discord.gg/PsWpeNUzhk"><img alt="Discord" src="https://img.shields.io/badge/Discord-join_the_community-5865F2?logo=discord&logoColor=white"></a>
   <img alt="Not a medical device" src="https://img.shields.io/badge/not_a_medical_device-for_education_and_research-lightgrey">
@@ -16,7 +17,7 @@
 
 ## What it is
 
-rAidiology is a scan viewer that runs in your browser. Open the pictures from your own scan and look through them, including a sample in 3D. Nothing is uploaded.
+rAidiology is a scan viewer that runs in your browser at **[raidiology.lunarwerx.com](https://raidiology.lunarwerx.com/)**. Open the pictures from your own scan and look through them, including a sample in 3D. Nothing is uploaded.
 
 It also holds seven open research models, built for education and research. Each has a card that says what it was trained on, how it was tested and what it does not do.
 
@@ -51,7 +52,7 @@ Research results on public test data. Not a medical device. For education and re
 
 You do not need to be technical, and you do not run any file.
 
-Install the app from the website linked in this repository's About box. Chrome and Edge show an Install button; on a Mac with Safari use File > Add to Dock; on iPhone and iPad use Share > Add to Home Screen; on Android use Install app. After the first visit it works offline, and nothing is uploaded.
+Install the app from **[raidiology.lunarwerx.com](https://raidiology.lunarwerx.com/)** (also linked in this repository's About box). Chrome and Edge show an Install button; on a Mac with Safari use File > Add to Dock; on iPhone and iPad use Share > Add to Home Screen; on Android use Install app. After the first visit it works offline, and nothing is uploaded.
 
 For researchers: run `python reading/local/launcher.py` from the repository root. It serves the site on 127.0.0.1 and lists the research models.
 
