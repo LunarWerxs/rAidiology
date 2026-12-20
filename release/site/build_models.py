@@ -30,7 +30,7 @@ head_tail = head_tail.replace('<link rel="stylesheet" href="css/brand.css">\n',
 assert "css/results.css" in head_tail, "run.html no longer loads css/brand.css on its own line"
 
 T = "rAidiology · Research results"
-D = "Seven open research models across X-ray, CT, MRI and mammogram, trained on public data, with their results on public test data."
+D = "Seven proprietary research models across X-ray, CT, MRI and mammogram, trained on public data, with their results on public test data. Subscription required for model access."
 top = (head + f"<title>{T}</title>\n  <meta name=\"description\" content=\"{D}\">\n"
        f"  <meta property=\"og:title\" content=\"{T}\">\n  <meta property=\"og:description\" content=\"{D}\">\n"
        "  <meta property=\"og:type\" content=\"website\">\n"
@@ -40,7 +40,8 @@ out = [top, '  <main id="main">\n']
 out.append(f'''    <section class="page-head results-head" aria-labelledby="page-h">
       <div class="wrap">
         <h1 id="page-h">Research results</h1>
-        <p class="lede">{t("Seven open research models across X-ray, CT, MRI and mammogram, trained on public data, for education and research.")}</p>
+        <p class="lede">{t("Seven proprietary research models across X-ray, CT, MRI and mammogram, trained on public data, for education and research. Access requires an active subscription.")}</p>
+        <p class="actions"><a class="btn small" href="pricing.html">See license tiers (from $79/mo)</a></p>
         <p class="callout">Research results on public test data. They say nothing about your own scan.</p>
         <h2 class="sr">The seven models</h2>
         <!-- chart:tiles -->

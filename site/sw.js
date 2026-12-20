@@ -1,6 +1,6 @@
 // rAidiology service worker. The precache list and version are written by release/site/build_sw.py.
 // precache:start
-const VERSION = '362aa8bf324e';
+const VERSION = '2ff9bcacb5d4';
 const PRECACHE = [
   './css/brand.css',
   './css/ctdemo.css',
@@ -61,11 +61,13 @@ const PRECACHE = [
   './js/open/donation_public_key.json',
   './js/open/findings.js',
   './js/open/inflate-worker.js',
+  './js/open/mpr.js',
   './js/open/permission.js',
   './js/open/picture.js',
   './js/open/sample.js',
   './js/open/terms_v1.js',
   './js/open/viewer.js',
+  './js/open/viewer3d.js',
   './js/open/zip.js',
   './js/open/zipwrite.js',
   './js/panel.js',

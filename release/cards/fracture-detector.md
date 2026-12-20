@@ -129,13 +129,13 @@ CC BY 4.0 asks you to give credit, link the licence and say what was changed. Ea
 
 ## Licence
 
-The weights and the code are under the PolyForm Noncommercial License 1.0.0 (see [LICENSE](https://github.com/LunarWerxs/rAidiology/blob/main/LICENSE)). The notice below travels with every copy:
+The weights and the code are under the rAidiology Software License (Proprietary — All Rights Reserved) (see [LICENSE](https://github.com/LunarWerxs/rAidiology/blob/main/LICENSE)). The notice below travels with every copy:
 
-Required Notice: Copyright (c) 2026 LunarWerx (https://github.com/LunarWerxs)
+Required Notice: Copyright (c) 2026 LunarWerx LLC. All Rights Reserved.
 
-Free use is for personal study and research and for noncommercial organisations, as the licence says. Commercial use is available under the rAidiology Commercial Licence ([COMMERCIAL-LICENSE.md](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md)), with a free 60-day evaluation (500 studies, internal testing only, no customers, no patients' care), priced on the rAidiology site's pricing page.
+All seven AI models are proprietary and require an active paid recurring subscription under the rAidiology Commercial License ([COMMERCIAL-LICENSE.md](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md)): Practice $79/mo ($790/yr), Clinic / Team $249/mo ($2,490/yr), Growth $1,250/mo ($12,500/yr), Hospital & Health System $3,500/mo ($35,000/yr), and Enterprise / OEM from $60,000/yr. Pricing: https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md. No perpetual license. Not for diagnosis or treatment. Not cleared by the FDA or any regulator.
 
-Downloads are on request: universities, schools, public research and health bodies and governments are approved from their email address; a company gets the commercial licence and its free 60-day evaluation copy.
+Model weights are not publicly downloadable. Redistribution, weight extraction, and distillation to train competing models are prohibited.
 
 The three collections above each allow commercial use with credit, so the data does not stand in the way of a commercial licence. Selling this as a diagnostic tool is a different matter and needs regulatory clearance first. The dataset licence ledger is [LICENSING.md](https://github.com/LunarWerxs/rAidiology/blob/main/LICENSING.md).
 

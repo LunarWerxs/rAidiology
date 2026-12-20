@@ -4,10 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>rAidiology · Explore a real scan in your browser</title>
-  <meta name="description" content="Look through a CT, MRI or X-ray from a disc, a folder or a ZIP, right in your browser. Seven research models cover X-ray, CT, MRI and mammograms, for education and research.">
+  <meta name="description" content="Free local DICOM viewer in your browser for CT, MRI, X-ray and mammograms. Seven proprietary AI research models licensed by recurring subscription from $79/month to $35,000/year.">
   <meta property="og:title" content="rAidiology · Explore a real scan in your browser">
-  <meta property="og:description" content="Look through a CT, MRI or X-ray from a disc or ZIP in your browser, with seven research models for education and research.">
+  <meta property="og:description" content="Free local DICOM viewer in your browser. Seven proprietary AI research models licensed by subscription from $79/month. Not a medical device.">
   <meta property="og:type" content="website">
+  <meta property="og:site_name" content="rAidiology">
   <meta property="og:image" content="https://raw.githubusercontent.com/LunarWerxs/rAidiology/main/site/img/og.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="img/favicon.svg">
@@ -58,13 +59,13 @@
     <section class="hero" id="top">
       <div class="wrap hero-grid">
         <div>
-          <p class="eyebrow">Free to use, with the code on GitHub.</p>
+          <p class="eyebrow">Free local DICOM viewer. Proprietary AI models by subscription.</p>
           <h1>Explore a real scan in your browser.</h1>
           <p class="lede">Step through a sample CT with its organs and bones outlined and named by a research model. Or open your own CT, MRI or X-ray: it stays on this device.</p>
           <p class="actions hero-actions"><a class="btn" id="try-sample" href="open.html?sample=1">Try the sample scan</a>
             <a class="btn secondary" href="open.html">Open your scan</a></p>
           <p class="hero-note">Your scan can be DICOM files from a disc, a folder or a ZIP. A disc needs a computer: a phone has no slot for one, so try the sample here and open your own scan later on a laptop.</p>
-          <p class="hero-fine">It's made for education and research, and it is not a medical device. Personal use and research are free, and <a href="pricing.html#companies">companies buy a license</a>.</p>
+          <p class="hero-fine">It's made for education and research, and it is not a medical device. The browser viewer is free, and <a href="pricing.html#companies">all 7 AI models require a subscription</a> from $79/mo.</p>
         </div>
         <div class="hero-stage">
           <div class="stage-wrap">
@@ -171,10 +172,10 @@
         </div>
         <!-- momentum -->
         <ul class="momentum-list">
-          <li><p class="m-n">1,615</p><p class="m-l">runs recorded</p></li>
-          <li><p class="m-n">382</p><p class="m-l">hours of recorded runs</p></li>
-          <li><p class="m-n">74</p><p class="m-l">ideas tried</p></li>
-          <li><p class="m-n"><time datetime="2026-10-11">Oct 11, 2026</time></p><p class="m-l">newest entry</p></li>
+          <li><p class="m-n">2,476</p><p class="m-l">runs recorded</p></li>
+          <li><p class="m-n">601</p><p class="m-l">hours of recorded runs</p></li>
+          <li><p class="m-n">84</p><p class="m-l">ideas tried</p></li>
+          <li><p class="m-n"><time datetime="2026-11-10">Nov 10, 2026</time></p><p class="m-l">newest entry</p></li>
         </ul>
         <!-- /momentum -->
       </div>
@@ -196,38 +197,77 @@
       <div class="wrap">
         <div class="sec-head">
           <p class="eyebrow">Pricing</p>
-          <h2 id="pricing-h">Free for you, paid for companies.</h2>
-          <p>Personal use, charities, schools, universities and public research are free under the license.</p>
+          <h2 id="pricing-h">Free viewer. Tiered licenses for every AI model.</h2>
+          <p>The local DICOM viewer runs free on your device. All seven AI research models are proprietary and licensed by recurring subscription only (no free weight downloads, no perpetual license).</p>
         </div>
         <ul class="card-grid three-up">
           <li class="card price">
-            <p class="tag">Free</p>
-            <h3>Free viewer and license</h3>
+            <p class="tag">Free viewer</p>
+            <h3>Local DICOM viewer</h3>
             <p class="price-amt">$0</p>
-            <p>It runs on your device, so it costs us nothing.</p>
+            <p>View scans locally in your browser with the 3D sample CT. No AI model weights included.</p>
             <p class="card-foot"><a class="btn secondary" href="open.html">Open your scan</a></p>
           </li>
           <li class="card price">
-            <p class="tag">Pay what you want</p>
-            <h3>Supporter license</h3>
-            <p class="price-amt">From $3</p>
-            <p>Pay once from $3, or monthly from $5. The app stays free.</p>
-            <p class="card-foot"><a class="btn" href="support.html">Become a supporter</a></p>
+            <p class="tag">Solo &amp; clinics</p>
+            <h3>Practice &amp; Clinic</h3>
+            <p class="price-amt">From $79 <span>a month</span></p>
+            <p>Affordable subscriptions for chiropractors, solo practices ($79/mo) and multi-provider clinics or labs ($249/mo).</p>
+            <p class="fine">Not for diagnosis or treatment. Not cleared by the FDA or any regulator.</p>
+            <p class="card-foot"><a class="btn" href="pricing.html#companies">Choose a plan</a></p>
           </li>
           <li class="card price">
-            <p class="tag">Paid</p>
-            <h3>Commercial license</h3>
-            <p class="price-amt">From $1,500 <span>a year</span></p>
-            <p>Companies building products or internal tools start with a free 60-day evaluation.</p>
+            <p class="tag">Commercial &amp; institutional</p>
+            <h3>Growth, Hospital &amp; OEM</h3>
+            <p class="price-amt">From $1,250 <span>a month</span></p>
+            <p>Growth ($1,250/mo), Hospital ($3,500/mo or $35,000/yr), and Enterprise / OEM (from $60,000/yr).</p>
             <p class="fine">Not for diagnosis or treatment. Not cleared by the FDA or any regulator.</p>
-            <p class="card-foot"><a class="btn secondary" href="pricing.html">See the commercial tiers</a></p>
+            <p class="card-foot"><a class="btn secondary" href="pricing.html#companies">See all tiers</a></p>
           </li>
         </ul>
-        <p class="sec-more"><a class="more-link" href="pricing.html">See all pricing</a></p>
+        <p class="sec-more"><a class="more-link" href="pricing.html">See full pricing, Stripe checkout and PO/invoice options</a></p>
+        <div style="overflow-x:auto;-webkit-overflow-scrolling:touch;margin-top:1.5rem">
+          <table class="comp-table">
+            <thead>
+              <tr>
+                <th>Feature</th>
+                <th>Free Viewer</th>
+                <th>Practice / Clinic</th>
+                <th>Growth / Hospital / OEM</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Price</td>
+                <td>$0</td>
+                <td>$79 to $249 / mo</td>
+                <td>$1,250/mo to $60,000+/yr</td>
+              </tr>
+              <tr>
+                <td>Local-only DICOM viewing</td>
+                <td>Included</td>
+                <td>Included</td>
+                <td>Included</td>
+              </tr>
+              <tr>
+                <td>7 proprietary AI research models</td>
+                <td>Not included</td>
+                <td>250 to 1,500 studies/mo</td>
+                <td>15,000 to unlimited studies/mo</td>
+              </tr>
+              <tr>
+                <td>License type</td>
+                <td>Personal viewing only</td>
+                <td>Recurring subscription</td>
+                <td>Subscription / PO / OEM</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 
-    <section class="sec why" id="why" aria-labelledby="why-h">
+    <section class="sec why" id="why" aria-labelledby="why-h"><span id="about"></span>
       <div class="wrap">
         <div class="sec-head">
           <p class="eyebrow">Why back this</p>
@@ -246,6 +286,11 @@
           <div><dt>What's next</dt><dd>We plan to train bigger research models on rented computer time.</dd></div>
           <div><dt>How we keep track</dt><dd>Every training run goes in the log above, with its hours and its date.</dd></div>
         </dl>
+        <p class="fine">By Michael Griswold · LunarWerx · Updated <time datetime="2026-12-20">2026-12-20</time></p>
+        <blockquote class="studio-note" style="margin:1.25rem 0;padding:.9rem 1.1rem;border-left:3px solid currentColor;opacity:.9">
+          <p style="margin:0 0 .35rem">"People should be able to open their own CT, MRI, or X-ray in a browser without uploading private medical images to a server."</p>
+          <footer style="font-size:.9rem;opacity:.8">- Michael Griswold, Founder of LunarWerx</footer>
+        </blockquote>
         <p class="actions why-actions"><a class="btn" href="support.html">Support the next model</a>
           <a class="more-link" href="support.html#invest">For investors</a></p>
       </div>
@@ -301,6 +346,15 @@
         </div>
       </div>
       <div class="wrap credits-row">
+        <div class="faq-block" style="margin-bottom:2rem">
+          <h2 id="faq-h">Frequently asked questions</h2>
+          <h3>How does rAidiology keep your scan private?</h3>
+          <p>Your DICOM files are read locally in your browser on your own device and are never uploaded to a server. Closing the tab clears them.</p>
+          <h3>Which scan formats and modalities can you open?</h3>
+          <p>You can open DICOM files from a disc, folder, or ZIP archive across X-ray, CT, MRI, and mammogram studies.</p>
+          <h3>Are the AI model weights free to download?</h3>
+          <p>No. The local browser DICOM viewer is free, while all seven AI research models are proprietary and require a paid recurring subscription starting at $79/month for practices up to $35,000/year for hospitals and $60,000+/year for Enterprise / OEM on our <a href="pricing.html">pricing page</a>.</p>
+        </div>
         <details id="credits"><summary>Picture credits</summary>
         <ul class="credits-list"><li><strong>CT, organs and bones colored.</strong> TotalSegmentator dataset v2.0.1, CC BY 4.0. <a href="https://doi.org/10.5281/zenodo.10047292">Source</a>. Windowed (width 400, level 40), cropped and colored by LunarWerx, using the dataset&#x27;s own masks.</li><li><strong>MRI of the lumbar spine, vertebrae and discs colored.</strong> SPIDER lumbar spine MRI, CC BY 4.0. <a href="https://doi.org/10.5281/zenodo.10159290">Source</a>. Middle sagittal slice, contrast stretched, cropped and colored by LunarWerx, using the dataset&#x27;s own masks.</li><li><strong>X-ray of a child&#x27;s wrist.</strong> GRAZPEDWRI-DX v2, CC BY 4.0. <a href="https://doi.org/10.6084/m9.figshare.14825193">Source</a>. 16-bit picture contrast stretched, cropped and resized by LunarWerx.</li><li><strong>Chest X-ray.</strong> NIH ChestX-ray14, No restrictions (NIH), attribution requested. <a href="https://nihcc.app.box.com/v/ChestXray-NIHCC">Source</a>. Contrast stretched, cropped and resized by LunarWerx.</li><li><strong>CT of the chest, lung window.</strong> LIDC-IDRI, CC BY 3.0. <a href="https://doi.org/10.7937/K9/TCIA.2015.LO9QL9SX">Source</a>. Windowed (width 1500, level -600), cropped and resized by LunarWerx.</li><li><strong>Mammogram.</strong> CMMD (Chinese Mammography Database), CC BY 4.0. <a href="https://doi.org/10.7937/tcia.eqde-4b16">Source</a>. Contrast stretched, cropped and resized by LunarWerx.</li><li><strong>Side X-ray of the lower spine.</strong> Spondylolisthesis Vertebral Landmark Dataset v1 (Reyes, VSB-TU Ostrava), CC BY 4.0. <a href="https://data.mendeley.com/datasets/5jdfdgp762/1">Source</a>. Contrast stretched, cropped and resized by LunarWerx.</li></ul>
         </details>
@@ -314,12 +368,12 @@
       <div>
         <a class="brand" href="index.html"><img src="img/logo.svg" width="28" height="28" alt=""><span class="brand-name">rAidiology</span></a>
         <p class="disclaim">Not a medical device. For education and research.</p>
-        <p class="foot-legal">LunarWerx LLC is a for-profit company. Payments are not charitable donations and are not tax-deductible. Code under PolyForm Noncommercial 1.0.0.</p>
+        <p class="foot-legal">LunarWerx LLC is a for-profit company. Payments are not charitable donations and are not tax-deductible. Browser viewer free for personal use; AI research models require a paid subscription.</p>
       </div>
       <nav class="foot-cols" aria-label="Footer">
         <div><h2>Product</h2><ul><li><a href="open.html">Open your scan</a></li><li><a href="index.html#scans">Scans we cover</a></li><li><a href="models.html">Research results</a></li><li><a href="run.html">Run it on your computer</a></li></ul></div>
         <div><h2>Money</h2><ul><li><a href="pricing.html">Pricing</a></li><li><a href="support.html">Support the research</a></li></ul></div>
-        <div><h2>Project</h2><ul><li><a href="https://github.com/LunarWerxs/rAidiology">GitHub</a></li><li><a href="https://lunarwerx.com/discord/raidiology">Discord</a></li><li><a href="health-data-privacy.html">Privacy</a></li><li><a href="donation.html">See or delete a donation</a></li></ul></div>
+        <div><h2>Project</h2><ul><li><a href="https://github.com/LunarWerxs/rAidiology">GitHub</a></li><li><a href="https://lunarwerx.com/discord/raidiology">Discord</a></li><li><a href="index.html#about">About</a></li><li><a href="mailto:contact@lunarwerx.com">Contact</a></li><li><a href="health-data-privacy.html">Privacy</a></li><li><a href="donation.html">See or delete a donation</a></li></ul></div>
       </nav>
       <div class="foot-base">
         <p>&copy; 2026 LunarWerx LLC</p>

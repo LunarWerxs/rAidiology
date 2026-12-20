@@ -95,11 +95,11 @@ The cancer-or-not labels are two kinds of opinion. For LIDC they are the radiolo
 
 ## Licence
 
-The weights and the code are under the **PolyForm Noncommercial License 1.0.0** ([LICENSE](https://github.com/LunarWerxs/rAidiology/blob/main/LICENSE)).
+The weights and the code are under the **rAidiology Software License (Proprietary — All Rights Reserved)** ([LICENSE](https://github.com/LunarWerxs/rAidiology/blob/main/LICENSE)).
 
-Required Notice: Copyright (c) 2026 LunarWerx (https://github.com/LunarWerxs)
+Required Notice: Copyright (c) 2026 LunarWerx LLC. All Rights Reserved.
 
-That line travels with every copy. Commercial use is available under the rAidiology Commercial Licence ([COMMERCIAL-LICENSE.md](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md)), with a free 60-day evaluation (500 studies, internal testing only, no customers, no patients' care), priced on the rAidiology site's pricing page. Not for diagnosis or treatment. Not cleared by the FDA or any regulator. Downloads are on request: universities, schools, public research and health bodies and governments are approved from their email address; a company gets the commercial licence and its free 60-day evaluation copy. The datasets above keep their own licences and credits, which travel with the weights as well. Selling a product that uses this model for diagnosis would also need regulatory clearance first. See [LICENSING.md](https://github.com/LunarWerxs/rAidiology/blob/main/LICENSING.md) for the third-party list.
+That line travels with every copy. All seven AI models are proprietary and require an active paid recurring subscription under the rAidiology Commercial License ([COMMERCIAL-LICENSE.md](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md)): Practice $79/mo ($790/yr), Clinic / Team $249/mo ($2,490/yr), Growth $1,250/mo ($12,500/yr), Hospital & Health System $3,500/mo ($35,000/yr), and Enterprise / OEM from $60,000/yr. Pricing: https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md. No perpetual license. Not for diagnosis or treatment. Not cleared by the FDA or any regulator. Model weights are not publicly downloadable. Redistribution, weight extraction, and distillation to train competing models are prohibited. The datasets above keep their own licences and credits, which travel with the weights as well. Selling a product that uses this model for diagnosis would also need regulatory clearance first. See [LICENSING.md](https://github.com/LunarWerxs/rAidiology/blob/main/LICENSING.md) for the third-party list.
 
 ## How to run it
 

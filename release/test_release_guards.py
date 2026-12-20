@@ -69,9 +69,9 @@ def test_each_card_builds_with_its_own_gate_note(tmp_path):
         front = readme.split("\n---\n", 1)[0]
         assert "{{" not in readme, card
         if card in PAID:
-            assert "Access is on request." in front and "granted automatically" not in front, card
+            assert "Private repository." in front and "commercial subscription" in front, card
         else:
-            assert "granted automatically" in front and "on request" not in front, card
+            assert "Private internal repository." in front, card
 
 
 def test_paid_repo_must_be_named_for_the_reviewer():
@@ -158,21 +158,18 @@ REJECT = ["x@gmail.com", "x@acme-ai.com", "x@fakeedu.com", "x@edu.example.com", 
           "x@clinic.org", "", None, "not-an-address", "a@b@mit.edu", "x@-bad-.edu"]
 
 
-def test_reviewer_approves_only_by_address():
+def test_reviewer_declines_all_requests():
     rr = reviewer()
     unis = rr.read_domains(rr.UNIVERSITIES)
-    assert len(unis) > 10000
-    for email in ACCEPT:
-        assert rr.decide(email, unis, set())[0] == "accept", email
-    for email in REJECT:
+    for email in ACCEPT + REJECT:
         verdict, why = rr.decide(email, unis, set())
         assert verdict == "reject" and why == rr.DECLINE_REASON, email
 
 
-def test_hand_approved_domain_and_its_subdomains():
+def test_hand_approved_domain_still_declined():
     rr = reviewer()
-    assert rr.decide("x@clinic.org", set(), {"clinic.org"})[0] == "accept"
-    assert rr.decide("x@radiology.clinic.org", set(), {"clinic.org"})[0] == "accept"
+    assert rr.decide("x@clinic.org", set(), {"clinic.org"})[0] == "reject"
+    assert rr.decide("x@radiology.clinic.org", set(), {"clinic.org"})[0] == "reject"
     assert rr.decide("x@notclinic.org", set(), {"clinic.org"})[0] == "reject"
 
 
@@ -217,7 +214,6 @@ def test_review_answers_paid_manual_repos_only(tmp_path, monkeypatch):
     assert rr.review("LunarWerx", act=False) == 0 and api.answers == []  # a dry run answers nobody
     rr.review("LunarWerx", act=True)
     repo = "LunarWerx/rAidiology-chest-xray"
-    assert api.answers == [(repo, "student", "accept", None),
-                           (repo, "company", "reject", rr.DECLINE_REASON),
-                           (repo, "charity", "accept", None)]  # declined before, approved once its domain was added
-    assert len((tmp_path / "log.txt").read_text(encoding="utf-8").splitlines()) == 3
+    assert api.answers == [(repo, "student", "reject", rr.DECLINE_REASON),
+                           (repo, "company", "reject", rr.DECLINE_REASON)]
+    assert len((tmp_path / "log.txt").read_text(encoding="utf-8").splitlines()) == 2

@@ -4,7 +4,7 @@ A card is a file in release/cards/ (for example release/cards/disc-grader.md). T
 folder with three kinds of file:
 
   README.md   release/huggingface/README.template.md with {{CARD}} replaced by the card text
-  LICENSE     the PolyForm Noncommercial 1.0.0 text at the root of this repository
+  LICENSE     the proprietary rAidiology Software License text at the root of this repository
   weights     the version folders you list after --weights-dir. Each folder keeps its name, so
               ../Models/disc-grader-v133/fold0.pt goes in as disc-grader-v133/fold0.pt, the path the card's table uses
 
@@ -66,11 +66,9 @@ GATE_PLACEHOLDER = "{{GATE_NOTE}}"
 PAID_ROW = re.compile(r"`release/cards/([A-Za-z0-9._-]+)\.md`")
 # What the gate form says above its fields, by gate. No double quote: it sits inside a quoted YAML string.
 GATE_NOTES = {
-    "auto": "Access is granted automatically once you accept.",
-    "manual": ("Access is on request. A request from a university, school, public research or health body, or "
-               "government email address is approved automatically. Any other request is declined with the way in: "
-               "a company gets the commercial licence, which starts with a free 60-day evaluation copy, and a charity "
-               "or a person writes to contact@lunarwerx.com."),
+    "auto": "Private internal repository. Public downloads are disabled; commercial subscription required.",
+    "manual": ("Private repository. These models are proprietary and licensed only by paid commercial subscription at "
+               "https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md. No free downloads are granted."),
 }
 # The file kinds models are saved as here (records/provenance/manifest.py lists the same).
 WEIGHT_SUFFIXES = (".pt", ".pth", ".onnx", ".safetensors", ".bin", ".xml")
@@ -225,8 +223,8 @@ def check_license():
         die("no LICENSE at the root of the repository")
     with open(LICENSE, encoding="utf-8") as f:
         head = f.read(4000)
-    if "PolyForm Noncommercial License 1.0.0" not in head or "Required Notice:" not in head:
-        die("LICENSE is not the PolyForm Noncommercial License 1.0.0 with its Required Notice line")
+    if "Proprietary" not in head or "Required Notice:" not in head:
+        die("LICENSE is not the proprietary rAidiology Software License with its Required Notice line")
 
 
 def collect_weights(specs, include, tensors_only=False):
@@ -349,13 +347,9 @@ def push(folder, repo_id, card, public, gate):
         api.update_repo_settings(repo_id=repo_id, gated=gate, repo_type="model")
         print("gated access is on (" + ("on request" if gate == "manual" else "automatic approval") + ")")
         if public:
-            api.update_repo_settings(repo_id=repo_id, private=False, repo_type="model")
-            print("the repository is now public")
+            die("--public is disabled: rAidiology model weights are proprietary and must remain private", 2)
         if gate == "manual":
-            sys.path.insert(0, HERE)
-            import review_requests  # the one place requests are answered
-            review_requests.review(repo_id.split("/", 1)[0], act=True)
-            review_requests.install_timer(30)
+            print("note: auto-review timer disabled; repositories remain private and requests are not auto-approved")
     except SystemExit:
         raise
     except Exception as exc:  # a network or permission error; show its kind and text, never anything that looks like a token
@@ -379,8 +373,8 @@ def main():
     ap.add_argument("--out", help="build the folder here (must be new or empty) and keep it; default is a temporary folder")
     a = ap.parse_args()
 
-    if a.public and not a.push:
-        die("--public only makes sense with --push")
+    if a.public:
+        die("--public is disabled: rAidiology model weights are proprietary and must remain private", 2)
     if a.repo_id and not REPO_ID.fullmatch(a.repo_id):
         die("--repo-id must look like ORG/NAME")
     if a.push and not a.repo_id:

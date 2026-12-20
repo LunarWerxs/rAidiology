@@ -43,10 +43,9 @@ PUBLIC_SUFFIX = re.compile(
     r")$")
 
 DECLINE_REASON = (
-    "These rAidiology models are free on request for universities, schools, public research and health bodies and "
-    "governments: ask from your institution's email address. A company needs the commercial licence, which starts "
-    "with a free 60-day evaluation copy: email contact@lunarwerx.com from your work address. A charity or a person: "
-    "email contact@lunarwerx.com.")
+    "rAidiology model weights are proprietary and are no longer distributed for free or by request on Hugging Face. "
+    "All seven models are licensed by recurring commercial subscription starting at $79/month: "
+    "https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md. Questions: contact@lunarwerx.com.")
 
 
 def read_domains(path):
@@ -74,16 +73,7 @@ def under(domain, listed):
 
 
 def decide(email, universities, approved):
-    """('accept', why) or ('reject', DECLINE_REASON) for one request's email address."""
-    domain = domain_of(email)
-    if domain is None:
-        return "reject", DECLINE_REASON
-    if under(domain, approved):
-        return "accept", "approved_domains.txt"
-    if PUBLIC_SUFFIX.search(domain):
-        return "accept", "academic or public-body address"
-    if under(domain, universities):
-        return "accept", "university_domains.txt"
+    """All access requests are declined: model weights are proprietary and licensed by paid subscription only."""
     return "reject", DECLINE_REASON
 
 
@@ -135,17 +125,8 @@ def review(org, act):
 
 
 def install_timer(minutes):
-    """A hidden Windows scheduled task that runs --act every MINUTES minutes (pythonw, so no window opens)."""
-    if os.name != "nt":
-        print(f"not Windows: run 'python {os.path.abspath(__file__)} --act' every {minutes} minutes another way")
-        return False
-    py = sys.executable
-    pyw = os.path.join(os.path.dirname(py), "pythonw.exe")
-    command = f'"{pyw if os.path.isfile(pyw) else py}" "{os.path.abspath(__file__)}" --act'
-    subprocess.run(["schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", str(minutes), "/TN", TASK, "/TR", command],
-                   check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    print(f"scheduled task '{TASK}' answers requests every {minutes} minutes; its log is {LOG}")
-    return True
+    """Disabled: auto-approval timer is no longer permitted."""
+    raise RuntimeError("install_timer is disabled: rAidiology weights are proprietary and must remain private")
 
 
 def main():

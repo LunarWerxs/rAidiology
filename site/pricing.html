@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>rAidiology · Pricing</title>
-  <meta name="description" content="Pricing for rAidiology: free for personal use, a supporter license, and commercial license tiers for companies.">
-  <meta property="og:title" content="rAidiology · Pricing">
-  <meta property="og:description" content="Pricing for rAidiology: free for personal use, a supporter license, and commercial license tiers for companies.">
+  <title>rAidiology · Pricing &amp; Licenses</title>
+  <meta name="description" content="Free local DICOM viewer in your browser. Proprietary AI medical imaging research models licensed by recurring subscription from $79/month for practices to $35,000/year for hospitals and $60,000+/year for OEMs.">
+  <meta property="og:title" content="rAidiology · Pricing &amp; Licenses">
+  <meta property="og:description" content="Free local DICOM viewer. All 7 proprietary AI research models licensed by recurring subscription from $79/month to $35,000/year, and Enterprise/OEM from $60,000/year.">
   <meta property="og:type" content="website">
   <link rel="icon" type="image/svg+xml" href="img/favicon.svg">
   <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
@@ -31,8 +31,8 @@
         <a href="index.html#scans"><span class="nav-long">CT, MRI, X-ray</span><span class="nav-short">Scans</span></a>
         <a href="models.html">Research</a>
         <a href="support.html">Support us</a>
-        <span class="nav-group">For companies</span>
-        <a class="nav-biz" aria-current="page" href="pricing.html"><span class="nav-long">Company licenses</span><span class="nav-short">Licenses</span></a>
+        <span class="nav-group">For organizations</span>
+        <a class="nav-biz" aria-current="page" href="pricing.html"><span class="nav-long">Licenses &amp; pricing</span><span class="nav-short">Pricing</span></a>
         <a href="support.html#invest">Investors</a>
         <a class="nav-extra" href="https://github.com/LunarWerxs/rAidiology">GitHub</a>
         <a class="nav-extra" href="https://lunarwerx.com/discord/raidiology">Discord</a>
@@ -48,40 +48,42 @@
   <main id="main">
     <section class="page-head">
       <div class="wrap">
-        <h1>Pricing</h1>
-        <p class="lede">It's free for personal use, and for charities, schools, public research, public health and government bodies, because it runs on your device. Companies need a commercial license.</p>
+        <h1>Pricing &amp; licenses</h1>
+        <p class="lede">The local browser DICOM viewer stays free forever because it runs on your device. All seven AI research models are proprietary and licensed by recurring subscription only, keeping small practices affordable while protecting model weights from theft and unauthorized distillation.</p>
         <div class="actions jump">
-          <a class="btn secondary small" href="#people">For people</a>
-          <a class="btn secondary small" href="#companies">For companies</a>
+          <a class="btn secondary small" href="#viewer">Free viewer</a>
+          <a class="btn secondary small" href="#companies">Model subscriptions</a>
+          <a class="btn secondary small" href="#how-to-buy">How to buy &amp; pay</a>
         </div>
       </div>
     </section>
 
-    <section class="sec" id="people" aria-labelledby="people-h">
+    <section class="sec" id="viewer" aria-labelledby="viewer-h">
       <div class="wrap">
         <div class="sec-head">
-          <h2 id="people-h">For people</h2>
-          <p>The viewer, the code and the research models are free under PolyForm Noncommercial 1.0.0.</p>
+          <h2 id="viewer-h">Free browser viewer (no AI weights)</h2>
+          <p>For individuals viewing their own scans privately on their own device. Zero signup and zero upload.</p>
         </div>
         <ul class="card-grid two-up plans">
           <li class="card plan">
             <p class="tag">Free</p>
-            <h3>Viewer and license</h3>
+            <h3>Local DICOM viewer</h3>
             <p class="price"><span class="amt">$0</span></p>
             <ul class="ticks">
-              <li>Open scans in your browser</li>
-              <li>The code and research models under PolyForm Noncommercial 1.0.0</li>
-              <li>For personal use, and for charitable, educational, public-research, public-health and government organizations</li>
+              <li>Open CT, MRI, X-ray and mammogram DICOM files in your browser</li>
+              <li>Interactive 3D sample CT with 54 named organs and bones</li>
+              <li>Runs 100% locally on your device, nothing uploaded</li>
+              <li>No AI model weights included</li>
             </ul>
             <div class="plan-cta"><a class="btn secondary" href="open.html">Open your scan</a></div>
           </li>
           <li class="card plan">
-            <p class="tag">Pay what you want</p>
-            <h3>Supporter license</h3>
+            <p class="tag">Optional support</p>
+            <h3>Support model training</h3>
             <p class="price"><span class="amt">From $3</span> <span>once, or from $5 a month</span></p>
             <ul class="ticks">
-              <li>Everything in the free license</li>
-              <li>Your payment buys the computer time that trains the research models</li>
+              <li>Helps pay for rented GPU time to train better research models</li>
+              <li>Does not include model weights or a commercial license</li>
             </ul>
             <div class="plan-cta"><a class="btn" href="support.html">Support the research</a></div>
           </li>
@@ -92,103 +94,122 @@
     <section class="sec" id="companies" aria-labelledby="com-h">
       <div class="wrap">
         <div class="sec-head">
-          <p class="eyebrow">Commercial license</p>
-          <h2 id="com-h">For companies</h2>
-          <p>If a company or a person uses the code or the covered research models for commercial purposes, they need a commercial license. Internal tools and testing count too.</p>
+          <p class="eyebrow">Proprietary AI model licenses</p>
+          <h2 id="com-h">Tiered subscriptions for every size</h2>
+          <p>No free downloadable weights on Hugging Face or GitHub. Every paid tier is a recurring subscription (monthly or yearly) with no perpetual license. Cancel any time before your next renewal.</p>
         </div>
         <ul class="card-grid four-up plans r6">
           <li class="card plan">
-            <p class="tag">Free</p>
-            <h3>Evaluation</h3>
-            <p class="price"><span class="amt">Free</span> <span>for 60 days</span></p>
+            <p class="tag">Solo &amp; chiropractors</p>
+            <h3>Practice</h3>
+            <p class="price"><span class="amt">$79</span> <span>a month</span><span class="alt">or $790 a year (save 2 months)</span></p>
             <ul class="ticks">
-              <li>500 studies in total</li>
-              <li>For internal testing only, never for customers or patient care</li>
-              <li>Ask from your work email and get your own copy</li>
-              <li>Never turns into a paid plan by itself</li>
-            </ul>
-            <div class="plan-cta"><a class="btn secondary" href="mailto:contact@lunarwerx.com?subject=rAidiology%20evaluation%20request">Ask for the evaluation</a></div>
-            <p class="fine">Write from your work email address. You accept the <a href="https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md">license</a> when your copy arrives, and no reports are due.</p>
-          </li>
-          <li class="card plan">
-            <p class="tag">Young companies</p>
-            <h3>Startup</h3>
-            <p class="price"><span class="amt">$1,500</span> <span>a year</span></p>
-            <ul class="ticks">
-              <li>2,000 studies a month, the same as Builder</li>
-              <li>1 product or internal tool</li>
-              <li>For a company under 3 years old that has raised under US$2M</li>
-              <li>Overage $0.15 a study</li>
-            </ul>
-            <div class="plan-cta"><a class="btn" href="https://buy.stripe.com/00w8wPgF1afmf9cftJ9Zm06">Buy Startup</a></div>
-            <p class="fine">Not for diagnosis or treatment. Not cleared by the FDA or any regulator.</p>
-          </li>
-          <li class="card plan">
-            <p class="tag">Monthly or yearly</p>
-            <h3>Builder</h3>
-            <p class="price"><span class="amt">$300</span> <span>a month</span><span class="alt">or $3,000 a year</span></p>
-            <ul class="ticks">
-              <li>2,000 studies a month</li>
-              <li>1 product or internal tool</li>
-              <li>Overage $0.15 a study</li>
+              <li>250 studies a month</li>
+              <li>1 location or seat</li>
+              <li>For chiropractors, physical therapists, solo practices, educators &amp; independent researchers</li>
+              <li>3D patient visualization &amp; education (non-diagnostic)</li>
+              <li>All 7 AI research models; overage $0.35 a study</li>
+              <li>No weight redistribution or distillation</li>
             </ul>
             <div class="plan-cta">
-              <a class="btn secondary" href="https://buy.stripe.com/6oU28rewTafm7GK6Xd9Zm05" aria-label="Buy Builder yearly, $3,000 a year">Buy yearly</a>
-              <a class="btn" href="https://buy.stripe.com/bJe6oH74rbjqe580yP9Zm04" aria-label="Buy Builder monthly, $300 a month">Buy monthly</a>
+              <a class="btn" href="https://buy.stripe.com/6oU7sL4Wj0EM5yCftJ9Zm08" aria-label="Buy Practice monthly, $79 a month">Buy monthly ($79)</a>
+              <a class="btn secondary" href="https://buy.stripe.com/fZu7sL2Ob5Z69OSftJ9Zm09" aria-label="Buy Practice yearly, $790 a year">Buy yearly ($790)</a>
             </div>
             <p class="fine">Not for diagnosis or treatment. Not cleared by the FDA or any regulator.</p>
           </li>
           <li class="card plan">
-            <p class="tag">More volume</p>
-            <h3>Growth</h3>
-            <p class="price"><span class="amt">$15,000</span> <span>a year</span></p>
+            <p class="tag">Clinics, labs &amp; startups</p>
+            <h3>Clinic / Team</h3>
+            <p class="price"><span class="amt">$249</span> <span>a month</span><span class="alt">or $2,490 a year (save 2 months)</span></p>
             <ul class="ticks">
-              <li>25,000 studies a month</li>
-              <li>Up to 3 products or internal tools</li>
-              <li>Overage $0.06 a study</li>
+              <li>1,500 studies a month</li>
+              <li>Up to 5 seats / 1 internal tool or product</li>
+              <li>For multi-provider clinics, academic labs &amp; early-stage startups</li>
+              <li>Controlled Systems only; overage $0.20 a study</li>
+              <li>No weight redistribution or distillation</li>
             </ul>
-            <div class="plan-cta"><a class="btn" href="https://buy.stripe.com/00wcN54Wj4V20eiepF9Zm07">Buy Growth</a></div>
+            <div class="plan-cta">
+              <a class="btn" href="https://buy.stripe.com/3cI28rgF19bie584P59Zm0a" aria-label="Buy Clinic / Team monthly, $249 a month">Buy monthly ($249)</a>
+              <a class="btn secondary" href="https://buy.stripe.com/5kQeVdagD4V2e58gxN9Zm0b" aria-label="Buy Clinic / Team yearly, $2,490 a year">Buy yearly ($2,490)</a>
+            </div>
+            <p class="fine">Not for diagnosis or treatment. Not cleared by the FDA or any regulator.</p>
+          </li>
+          <li class="card plan">
+            <p class="tag">Health-tech builders</p>
+            <h3>Growth</h3>
+            <p class="price"><span class="amt">$1,250</span> <span>a month</span><span class="alt">or $12,500 a year (save 2 months)</span></p>
+            <ul class="ticks">
+              <li>15,000 studies a month</li>
+              <li>Up to 3 products or internal tools</li>
+              <li>For software/API teams, imaging groups, insurers &amp; legal research</li>
+              <li>Priority email support &amp; full documentation / SBOM pack</li>
+              <li>Overage $0.08 a study (capped at Hospital tier)</li>
+            </ul>
+            <div class="plan-cta">
+              <a class="btn" href="https://buy.stripe.com/fZu8wPbkH2MUgdgchx9Zm0c" aria-label="Buy Growth monthly, $1,250 a month">Buy monthly ($1,250)</a>
+              <a class="btn secondary" href="https://buy.stripe.com/fZufZhfAX5Z6e583L19Zm0d" aria-label="Buy Growth yearly, $12,500 a year">Buy yearly ($12,500)</a>
+            </div>
+            <p class="fine">Not for diagnosis or treatment. Not cleared by the FDA or any regulator.</p>
+          </li>
+          <li class="card plan">
+            <p class="tag">Hospitals &amp; systems</p>
+            <h3>Hospital</h3>
+            <p class="price"><span class="amt">$3,500</span> <span>a month</span><span class="alt">or $35,000 a year (save 2 months)</span></p>
+            <ul class="ticks">
+              <li>75,000 studies a month</li>
+              <li>Unlimited internal sites &amp; users</li>
+              <li>For hospitals, health systems &amp; government agencies</li>
+              <li>Dedicated marked weights &amp; full SBOM pack</li>
+              <li>PO, invoice &amp; W-9 available; overage $0.04 a study</li>
+            </ul>
+            <div class="plan-cta">
+              <a class="btn" href="https://buy.stripe.com/8x24gz88vbjqf9c6Xd9Zm0e" aria-label="Buy Hospital monthly, $3,500 a month">Buy monthly ($3,500)</a>
+              <a class="btn secondary" href="https://buy.stripe.com/5kQaEXcoL0EMaSW0yP9Zm0f" aria-label="Buy Hospital yearly, $35,000 a year">Buy yearly ($35,000)</a>
+            </div>
             <p class="fine">Not for diagnosis or treatment. Not cleared by the FDA or any regulator.</p>
           </li>
         </ul>
         <div class="card plan-wide">
           <div class="pw-main">
             <p class="tag">By agreement</p>
-            <div class="pw-title"><h3>Enterprise / OEM</h3><p class="price"><span class="amt">From $30,000</span> <span>a year</span></p></div>
-            <p>Enterprise covers higher volumes and distribution inside a product, device or platform sold to others. It also has terms for regulated products, once you have validated and cleared them, and a per-device royalty option. Custom training and integration come with their own quote.</p>
+            <div class="pw-title"><h3>Enterprise / OEM</h3><p class="price"><span class="amt">From $60,000</span> <span>a year</span></p></div>
+            <p>Enterprise / OEM covers higher or unlimited volumes, delivering the weights inside installed software, devices, scanners, PACS, or third-party platforms, terms for regulated products after your own FDA 510(k) or regulatory clearance, per-device royalty options, and custom training or integration by quote.</p>
           </div>
           <div class="pw-cta">
-            <a class="btn secondary" href="mailto:contact@lunarwerx.com?subject=rAidiology%20Enterprise%20licence">Email us</a>
+            <a class="btn secondary" href="mailto:contact@lunarwerx.com?subject=rAidiology%20Enterprise%20%2F%20OEM%20license">Request quote</a>
             <p class="fine">Not for diagnosis or treatment. Not cleared by the FDA or any regulator.</p>
           </div>
         </div>
-        <p class="fine plans-note">Buying any commercial license means your company accepts the rAidiology Commercial License, <a href="https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md">COMMERCIAL-LICENSE.md</a>. LunarWerx LLC is a for-profit company. Payments are not charitable donations and are not tax-deductible.</p>
+        <p class="fine plans-note">Buying any subscription means your organization accepts the rAidiology Commercial License, <a href="https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md">COMMERCIAL-LICENSE.md</a>. Recurring subscription only with no perpetual license. LunarWerx LLC is a for-profit company. Payments are not charitable donations and are not tax-deductible.</p>
       </div>
     </section>
 
-    <section class="sec soft" aria-labelledby="inc-h">
+    <section class="sec soft" id="how-to-buy" aria-labelledby="buy-h">
       <div class="wrap">
-        <div class="sec-head"><h2 id="inc-h">Every paid license includes</h2></div>
+        <div class="sec-head">
+          <h2 id="buy-h">How to buy and pay</h2>
+          <p>Instant self-serve checkout for Practice, Clinic / Team, Growth and Hospital tiers, or PO/invoice billing for institutions.</p>
+        </div>
         <ul class="card-grid four-up included">
           <li class="card">
+            <span class="inc-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 10h18" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></span>
+            <h3>1. Checkout with card or Link</h3>
+            <p>Click Buy monthly or Buy yearly above. Stripe / Link handles payment securely; your card statement reads <strong>LINK.COM</strong>. Enter your practice or organization legal name at checkout.</p>
+          </li>
+          <li class="card">
             <span class="inc-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.4-3 8.3-7 10-4-1.7-7-5.6-7-10V6l7-3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8.8 12.2l2.2 2.2 4.2-4.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-            <h3>Your marked copy</h3>
-            <p>We mark the covered weights as your company's copy and give you a checksum to match.</p>
+            <h3>2. Instant license confirmation</h3>
+            <p>You receive an automated confirmation email with your unique license number (RL-...) and terms immediately after payment clears.</p>
           </li>
           <li class="card">
             <span class="inc-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 3v5h5M10 13h6M10 17h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-            <h3>The documentation pack</h3>
-            <p>It holds the model cards, the dataset schedule with licenses and credits, and test results with intervals. Versions, checksums and an SBOM-ready component list come with it.</p>
+            <h3>3. Access &amp; documentation pack</h3>
+            <p>We reply with your marked access/copy, checksum, model cards, dataset schedule, test intervals, and SBOM-ready component list.</p>
           </li>
           <li class="card">
-            <span class="inc-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-            <h3>New versions</h3>
-            <p>You get every new version of the covered research models we release during your term.</p>
-          </li>
-          <li class="card">
-            <span class="inc-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 7l8 6 8-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-            <h3>Email support</h3>
-            <p>Write to <a href="mailto:contact@lunarwerx.com">contact@lunarwerx.com</a> with questions about the models, the license or your reports.</p>
+            <span class="inc-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7l8 6 8-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></span>
+            <h3>PO, invoice, W-9 &amp; NDA pilots</h3>
+            <p>Need a purchase order, annual invoice, W-9, or an NDA-governed institutional pilot? Email <a href="mailto:contact@lunarwerx.com">contact@lunarwerx.com</a>.</p>
           </li>
         </ul>
       </div>
@@ -197,8 +218,8 @@
     <section class="sec" aria-labelledby="cov-h">
       <div class="wrap">
         <div class="sec-head">
-          <h2 id="cov-h">What the license covers</h2>
-          <p>It covers the code and weights of all seven models below.</p>
+          <h2 id="cov-h">What every subscription covers</h2>
+          <p>All seven proprietary AI research models below.</p>
         </div>
         <ul class="covered">
           <li><figure class="tile"><img src="img/scans/xray-chest.webp" width="800" height="800" alt="Front-view chest X-ray showing both lungs, the heart and the ribs." loading="lazy"><figcaption>X-ray</figcaption></figure><p>Chest X-ray research model</p></li>
@@ -216,42 +237,42 @@
     <section class="sec soft" aria-labelledby="terms-h">
       <div class="wrap terms">
         <div class="terms-head">
-          <h2 id="terms-h">License terms</h2>
-          <p>The full text is the rAidiology Commercial License. For invoices, purchase orders, a W-9 or annual terms, email <a href="mailto:contact@lunarwerx.com">contact@lunarwerx.com</a>.</p>
+          <h2 id="terms-h">License terms &amp; FAQ</h2>
+          <p>The full text is the rAidiology Commercial License. For invoices, purchase orders, a W-9 or Enterprise / OEM quotes, email <a href="mailto:contact@lunarwerx.com">contact@lunarwerx.com</a>.</p>
           <div class="actions"><a class="btn secondary" href="https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md">Read the license</a></div>
         </div>
         <div class="faq">
           <details>
-            <summary>What counts as a study?</summary>
-            <p>A study is one patient's imaging exam, counted once per calendar month, no matter how many covered models or re-runs touch it. Public or benchmark datasets don't count, and neither do quality checks on your fixed test sets. If a model is built from a covered one, its outputs count when used in a product or service.</p>
+            <summary>Why are model weights no longer free to download?</summary>
+            <p>Once raw model weights are freely downloadable, anyone can copy, redistribute, or distill them to train competing models. Licensing access by tiered subscription protects the research while keeping prices affordable for solo practices and chiropractors ($79/month) and charging more for large hospitals and OEMs.</p>
           </details>
           <details>
-            <summary>Where can the models run?</summary>
-            <p>On Startup, Builder and Growth, you may use the covered models inside your products, including a hosted service or software you sell. The weights must stay on systems you control: your servers, cloud account and internal tools. Delivering the weights themselves to others (installed software, devices, scanners, PACS, platforms run by someone else) needs Enterprise / OEM.</p>
+            <summary>Is there a free trial or perpetual license?</summary>
+            <p>No. There is no free weight download and no perpetual license. The browser DICOM viewer is always free to try locally. Solo practices can start on Practice monthly ($79/month) and cancel before the next renewal; hospitals and OEMs can arrange an NDA-governed pilot by emailing contact@lunarwerx.com.</p>
+          </details>
+          <details>
+            <summary>What counts as a study?</summary>
+            <p>A study is one patient's imaging exam, counted once per calendar month, no matter how many covered models or re-runs touch it. Public or benchmark datasets and quality checks on your fixed test sets do not count.</p>
+          </details>
+          <details>
+            <summary>What about chiropractors vs. hospitals vs. OEMs?</summary>
+            <p>Chiropractors, physical therapists, and solo clinics use Practice ($79/month) for non-diagnostic 3D visualization and patient education. Hospitals use Hospital ($3,500/month or $35,000/year) for internal research, education, and non-diagnostic workflows. Device, scanner, and PACS makers delivering weights inside products sold to others require Enterprise / OEM (from $60,000/year).</p>
           </details>
           <details>
             <summary>How does overage work?</summary>
-            <p>Past the monthly allowance, Startup and Builder pay $0.15 a study and Growth pays $0.06 a study. We bill it from your quarterly report. Overage is capped, so it never costs more in a quarter than moving up to the next tier would have. For Growth, it never goes over $7,500 a quarter.</p>
+            <p>Above your monthly allowance, Practice pays $0.35 a study, Clinic / Team pays $0.20, Growth pays $0.08, and Hospital pays $0.04. Overage is billed from your quarterly count-only report and capped at the cost of the next tier ($15,000/quarter for Hospital).</p>
           </details>
           <details>
-            <summary>What do we report, and can you audit it?</summary>
-            <p>Each quarter you send a count-only report with no patient data, and you keep records for 2 years. There is at most one audit a year, with 30 days' notice. An independent accountant under a confidentiality agreement does it and looks only at the license records. If you under-reported by more than 5%, you pay the audit's reasonable cost and the unreported studies at the overage rate. Otherwise LunarWerx pays for it.</p>
+            <summary>Are the models cleared by the FDA for diagnosis?</summary>
+            <p>No. rAidiology is not a medical device and is not cleared or approved by the FDA or any regulator. It is strictly for education, research, and non-diagnostic visualization unless an Enterprise / OEM licensee obtains its own regulatory clearance.</p>
           </details>
           <details>
-            <summary>Who counts as a startup?</summary>
-            <p>A startup is a company under 3 years from incorporation that has raised under US$2M of equity or convertible financing. Grants don't count. You self-certify when you buy and again at each renewal.</p>
-          </details>
-          <details>
-            <summary>How do renewing and cancelling work?</summary>
-            <p>Monthly and yearly licenses renew automatically until you cancel, at <a href="https://link.com">link.com</a> or by email. The license ends when the paid period ends, or if a fee stays unpaid 30 days after it is due.</p>
-          </details>
-          <details>
-            <summary>Which datasets trained the models?</summary>
-            <p>The dataset schedule lists every training dataset with its license and the credit it asks for. One chest X-ray pre-training set (BDCXR-3257) was downloaded under CC BY 4.0. The same download also carries a hospital Data Use Agreement that says non-commercial academic research only. LunarWerx follows the download record's license.</p>
+            <summary>Do you ever receive patient data?</summary>
+            <p>No. The license never requires sending patient data to LunarWerx. Quarterly reports are counts only, with zero images or patient identifiers.</p>
           </details>
           <details>
             <summary>Who sells the license?</summary>
-            <p>LunarWerx LLC, a Missouri for-profit company, is the licensor. Connections Global LLC sells the licenses as LunarWerx LLC's authorised reseller. Link, from Stripe, is the merchant of record. It takes the payment, so your card statement starts with LINK.COM. Checkout asks for your company's legal name, a billing address and, if you like, a tax ID.</p>
+            <p>LunarWerx LLC, a Missouri for-profit company, is the licensor. Connections Global LLC sells the licenses as LunarWerx LLC's authorised reseller. Link, from Stripe, is the merchant of record, so your card statement starts with LINK.COM. Manage or cancel subscriptions at <a href="https://link.com">link.com</a> or by email.</p>
           </details>
         </div>
       </div>

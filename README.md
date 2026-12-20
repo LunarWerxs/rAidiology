@@ -4,11 +4,10 @@
 
 <h1 align="center">rAidiology</h1>
 
-<p align="center">A free scan viewer that runs in your browser, with seven research models. Free for personal use, schools, charities and public research under PolyForm Noncommercial 1.0.0; companies buy a licence.</p>
+<p align="center">A free local scan viewer that runs in your browser, with seven proprietary AI research models licensed by recurring subscription from $79/month (Practice) to $35,000/year (Hospital) and $60,000+/year (Enterprise/OEM).</p>
 
 <p align="center">
-  <a href="https://raidiology.lunarwerx.com/"><img alt="Website" src="https://img.shields.io/badge/website-raidiology.lunarwerx.com-2e7df6"></a>
-  <a href="LICENSE"><img alt="License: PolyForm Noncommercial 1.0.0" src="https://img.shields.io/badge/license-PolyForm_Noncommercial_1.0.0-blue"></a>
+  <a href="LICENSE"><img alt="License: Proprietary - All Rights Reserved" src="https://img.shields.io/badge/license-Proprietary_(Subscription_Only)-blue"></a>
   <a href="https://discord.gg/PsWpeNUzhk"><img alt="Discord" src="https://img.shields.io/badge/Discord-join_the_community-5865F2?logo=discord&logoColor=white"></a>
   <img alt="Not a medical device" src="https://img.shields.io/badge/not_a_medical_device-for_education_and_research-lightgrey">
 </p>
@@ -19,7 +18,7 @@
 
 rAidiology is a scan viewer that runs in your browser at **[raidiology.lunarwerx.com](https://raidiology.lunarwerx.com/)**. Open the pictures from your own scan and look through them, including a sample in 3D. Nothing is uploaded.
 
-It also holds seven open research models, built for education and research. Each has a card that says what it was trained on, how it was tested and what it does not do.
+It also documents seven proprietary research models, built for education and research. Each has a card that says what it was trained on, how it was tested and what it does not do. Model weights are not publicly downloadable and require an active paid subscription ([pricing](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md)).
 
 ## Scans it covers
 
@@ -42,7 +41,7 @@ Each row is the headline result of one research model, with its 95% interval and
 | Disc grading research model (MRI) | MRI | kappa: Agreement with SPIDER's Pfirrmann grades, held-out test | 0.773 (95% interval 0.664 to 0.853) | SPIDER held-out test: 44 patients, 264 discs, opened once | held-out |
 | Fracture research model (X-ray) | X-ray | AUROC: Agreement with GRAZPEDWRI-DX's fracture labels, children's wrists | 0.979 (95% interval 0.974 to 0.984) | GRAZPEDWRI-DX held-out test: 4,067 pictures of 1,176 patients with a certain label | held-out |
 | Lung nodule research model (CT) | CT | share matched: Share of LUNA16's marked nodules matched, averaged over seven false-alarm allowances | 88.0% (95% interval 86.0 to 89.6%) | LUNA16: 888 thin-slice LIDC-IDRI scans, five folds, each read by a model that never trained on it | development |
-| Mammogram research model | Mammogram | AUROC: Agreement with CMMD's benign/malignant labels, per picture | 0.793 (95% interval 0.774 to 0.811) | CMMD: 3,744 pictures of 1,775 patients, five folds split by patient | development |
+| Mammogram research model | Mammogram | AUROC: Agreement with CMMD's benign/malignant labels, per picture (bilateral two-view) | 0.7975 (95% interval 0.7754 to 0.8174) | CMMD: 3,744 pictures of 1,775 patients, five folds split by patient | development |
 | Lumbar spine X-ray corner reader | X-ray | share matched: Share of BUU-LSPINE's marked vertebrae matched, side view (IoU 0.5) | 97.9% (95% interval 97.3 to 98.4%) | All 2,000 BUU-LSPINE patients, out of fold | development |
 <!-- results:end -->
 
@@ -69,7 +68,7 @@ The site in `site/` is static: no build step, no npm. Opening a page straight fr
 
 ## The research models
 
-Weights are on Hugging Face, and all seven are free for noncommercial use under the licence. All seven are also licensed to companies, so they are on request: [chest-xray](https://huggingface.co/LunarWerx/rAidiology-chest-xray), [ct-segmenter](https://huggingface.co/LunarWerx/rAidiology-ct-segmenter), [disc-grader](https://huggingface.co/LunarWerx/rAidiology-disc-grader), [fracture-detector](https://huggingface.co/LunarWerx/rAidiology-fracture-detector), [lung-nodules](https://huggingface.co/LunarWerx/rAidiology-lung-nodules), [mammography](https://huggingface.co/LunarWerx/rAidiology-mammography), [spine-xray-corners](https://huggingface.co/LunarWerx/rAidiology-spine-xray-corners). They are free for universities, schools, public research and health bodies and governments, approved from their email address; a company gets the commercial licence and its free evaluation copy. An older disc grading version 1, which needs TotalSpineSeg and is for noncommercial use only, also downloads from the Releases page as `disc-grader-v1`.
+All seven AI models are **proprietary** and are **no longer available for free download on Hugging Face or GitHub**. Access requires an active paid recurring subscription at [https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md). No perpetual licence is offered, and weight redistribution or distillation is prohibited.
 
 | Model | Scan | Card |
 |---|---|---|
@@ -118,27 +117,27 @@ No sponsors yet.
 
 ## Commercial licence
 
-Any company or person using rAidiology's code or covered research models for commercial purposes, internal tools and testing included, needs a commercial licence. Personal use, and charitable, educational, public-research, public-health and government organisations, stay free under the PolyForm licence.
+The local browser DICOM viewer (`site/`) is free for personal non-commercial viewing of your own scan. All seven AI research models require an active paid recurring subscription under [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md). There is no free downloadable model-weight tier and no perpetual licence.
 
 | Tier | Price | Allowance |
 |---|---|---|
-| Evaluation | free, 60 days | 500 studies in total; internal testing only |
-| Startup | $1,500 a year | the Builder allowance, for a company under 3 years old that has raised under US$2M |
-| Builder | $300 a month or $3,000 a year | 2,000 studies a month; 1 product or internal tool |
-| Growth | $15,000 a year | 25,000 studies a month; up to 3 products or internal tools |
-| Enterprise / OEM | from $30,000 a year, by agreement | higher volumes and distribution inside a product |
+| Practice | $79 a month or $790 a year | 250 studies a month; 1 location or seat; solo practices, chiropractors, educators and researchers |
+| Clinic / Team | $249 a month or $2,490 a year | 1,500 studies a month; up to 5 seats; 1 internal tool or product |
+| Growth | $1,250 a month or $12,500 a year | 15,000 studies a month; up to 3 products or internal tools |
+| Hospital & Health System | $3,500 a month or $35,000 a year | 75,000 studies a month; unlimited internal sites and users; PO/invoice available |
+| Enterprise / OEM | from $60,000 a year, by agreement | higher volumes and distribution inside a product or device |
 
-The 60-day evaluation is free: ask from your work email address at contact@lunarwerx.com and you get your own copy. It never turns into a paid plan by itself. Full terms are in [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).
+Start online at [https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md). Cancel before your next renewal if you no longer need access. Full terms are in [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).
 
 Not for diagnosis or treatment. Not cleared by the FDA or any regulator.
 
-Invoices, purchase orders, W-9 and annual terms: contact@lunarwerx.com
+Invoices, purchase orders, W-9, NDA pilots and Enterprise/OEM: contact@lunarwerx.com
 
 ## Licence
 
-[PolyForm Noncommercial 1.0.0](LICENSE). Free for personal use and for charitable, educational, public-research, public-health and government organisations. Commercial licences: see [Commercial licence](#commercial-licence). Third-party licences: [LICENSING.md](LICENSING.md).
+[rAidiology Software License (Proprietary - All Rights Reserved)](LICENSE). Browser viewer free for personal non-commercial viewing only. All seven AI research models require a paid recurring subscription ([Commercial licence](#commercial-licence)). Third-party notices: [LICENSING.md](LICENSING.md).
 
-Required Notice: Copyright (c) 2026 LunarWerx (https://github.com/LunarWerxs)
+Required Notice: Copyright (c) 2026 LunarWerx LLC. All Rights Reserved.
 
 ## Credits
 

@@ -34,6 +34,7 @@ The score is **AUROC**. It is the chance that a malignant picture gets a higher 
 
 | Measure | Ours (95% interval) | Test set | Best published, and who holds it | Same pictures? |
 |---|---|---|---|---|
+| CMMD, cancer or benign, per picture, bilateral two-view model (v212, Dec 2026) | **0.7975** (0.7754 to 0.8174) | CMMD: 3,744 pictures of 1,872 breasts of 1,775 patients, five folds split by patient. Each picture is read by a model that never trained on it. This is a development score, not a held-out test opened once. | Same as below | Same collection, other split |
 | CMMD, cancer or benign, per picture, five-version read | **0.793** (0.774 to 0.811); to four places 0.7925 (0.7739 to 0.8114) | CMMD: 3,744 pictures of 1,872 breasts of 1,775 patients, five folds split by patient. Each picture is read by networks that never trained on it. This is a development score, not a held-out test opened once. | 0.885 (0.849 to 0.918): Takahashi et al., J Imaging Inform Med 2025, doi 10.1007/s10278-025-01773-3, a vision transformer whose attention is masked to the breast outline, on 2,436 CMMD pictures in three folds split 70/30 by patient. Also 0.848 (give or take 0.015): Bobowicz et al., Cancers 2023, 15:2704, which starts from ImageNet weights and from a transfer from the authors' own private mammograms. With ImageNet weights alone the same paper reads 0.772. | No. Same collection, other split and other picture count. |
 | The same, per breast (the average of a breast's pictures) | **0.8147** (0.7945 to 0.8346) | Same | No per-breast number found. Bobowicz et al. do not say whether their figure is per picture or per breast. | Not comparable |
 | Version 38 alone, per picture | 0.7920 (0.7744 to 0.8100) | Same | Same as the first row | Same as the first row |
@@ -112,11 +113,10 @@ Anyone who shares these weights must pass these credits on with them.
 
 ## Licence
 
-The weights and the code are under the **PolyForm Noncommercial License 1.0.0** ([LICENSE](https://github.com/LunarWerxs/rAidiology/blob/main/LICENSE)). The notice `Required Notice: Copyright (c) 2026 LunarWerx (https://github.com/LunarWerxs)` travels with every copy.
+The weights and the code are under the **rAidiology Software License (Proprietary — All Rights Reserved)** ([LICENSE](https://github.com/LunarWerxs/rAidiology/blob/main/LICENSE)). The notice `Required Notice: Copyright (c) 2026 LunarWerx LLC. All Rights Reserved.` travels with every copy.
 
-- Free (a plain reading; the LICENSE text is what binds): personal study, research, and use by charities, schools, public research and health organisations, and governments.
-- Commercial use is available under the rAidiology Commercial Licence ([COMMERCIAL-LICENSE.md](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md)), with a free 60-day evaluation (500 studies, internal testing only, no customers, no patients' care), priced on the rAidiology site's pricing page. Commercial use includes companies using it in paid work, in internal tools, and in any product or hosted service built on it. Not for diagnosis or treatment. Not cleared by the FDA or any regulator.
-- Downloads are on request: universities, schools, public research and health bodies and governments are approved from their email address; a company gets the commercial licence and its free 60-day evaluation copy.
+- All seven AI models are proprietary and require an active paid recurring subscription under the rAidiology Commercial License ([COMMERCIAL-LICENSE.md](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md)): Practice $79/mo ($790/yr), Clinic / Team $249/mo ($2,490/yr), Growth $1,250/mo ($12,500/yr), Hospital & Health System $3,500/mo ($35,000/yr), and Enterprise / OEM from $60,000/yr. Pricing: https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md. No perpetual license. Not for diagnosis or treatment. Not cleared by the FDA or any regulator.
+- Model weights are not publicly downloadable. Redistribution, weight extraction, and distillation to train competing models are prohibited.
 - The data credits above also travel with the weights.
 
 More detail is in [LICENSING.md](https://github.com/LunarWerxs/rAidiology/blob/main/LICENSING.md). The licence does not change the first line of this card: this is not a medical device.

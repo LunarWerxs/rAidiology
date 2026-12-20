@@ -12,28 +12,28 @@ Not for diagnosis or treatment. Not cleared by the FDA or any regulator.
 
 1.3 The company or person that accepts this licence is the "Licensee". It accepts this licence by buying through a commercial link on LunarWerx's pages, or by an order agreed by email with contact@lunarwerx.com. The person who buys confirms they may bind the Licensee. Checkout asks for the Licensee's legal name and billing address.
 
-1.4 The free Evaluation tier (section 5) is accepted when the Licensee asks for it from a work email address and LunarWerx sends its evaluation copy.
+1.4 Paid self-serve subscriptions start on the Practice tier (cancel any time before the next renewal). There is no free downloadable model-weight evaluation tier. Institutional or hospital pilots under written NDA are available by agreement at contact@lunarwerx.com.
 
-## 2. How this sits beside PolyForm Noncommercial
+## 2. How this sits beside the rAidiology Software License
 
-2.1 rAidiology's code and weights are also offered under the PolyForm Noncommercial License 1.0.0 (the file `LICENSE`). That licence stays in force for noncommercial use. It is not replaced.
+2.1 The Browser Viewer (`site/`) is governed by the **rAidiology Software License Agreement (Proprietary - All Rights Reserved)** in the file `LICENSE`, which stays free for personal non-commercial viewing of a user's own scan only.
 
-2.2 This licence adds commercial rights. It does not take away any right PolyForm gives. Personal use, and use by charitable, educational, public-research, public-health and government organisations, stay free under PolyForm and need no commercial licence.
+2.2 All seven Covered Models are proprietary and **require an active paid recurring subscription under this licence** for every user and organization: solo practices, chiropractors, clinics, universities, charities, non-profits, businesses, hospitals, insurers, law firms, and government agencies. There is no free model-weight tier and no perpetual licence.
 
-2.3 PolyForm Noncommercial has no evaluation exemption. The Evaluation tier below is that exemption.
+2.3 Every paid licence is a recurring subscription (monthly or yearly). Ongoing access and use require continual renewal.
 
-2.4 The notice `Required Notice: Copyright (c) 2026 LunarWerx (https://github.com/LunarWerxs)` travels with every copy.
+2.4 The notice `Required Notice: Copyright (c) 2026 LunarWerx LLC. All Rights Reserved.` travels with every copy.
 
 ## 3. Definitions
 
 - **Covered Models**: the models in Schedule A as covered, with their code and weights, in the versions delivered to the Licensee. Models and parts listed there as not covered are outside this licence.
 - **Study**: one patient's imaging exam, counted once per calendar month however many Covered Models or re-runs touch it. Not counted: public or benchmark datasets, and quality checks on the Licensee's own fixed test sets. Outputs of Derived Models count as Studies when used in a product or service.
-- **Commercial Use**: any use that the PolyForm Noncommercial License 1.0.0 does not permit.
+- **Commercial Use**: any use that the `LICENSE` free tier does not permit (including any use by a business, freelancer doing paid work, for-profit organization, or government office).
 - **Product**: a product, service or internal tool of the Licensee that uses a Covered Model. It includes a hosted service and software the Licensee sells.
 - **Controlled Systems**: systems the Licensee controls: its own servers, its own cloud account and its own internal tools.
 - **Derived Model**: a model trained, fine-tuned, distilled or otherwise built from a Covered Model's weights.
 - **Licensee**: as in section 1.3.
-- **Term**: the period for which the Licensee has paid (a month or a year), or the 60 days of the Evaluation tier, plus renewals under section 6.6.
+- **Term**: the recurring billing period for which the Licensee has paid (a month or a year), plus renewals under section 6.6. There is no perpetual term or perpetual fallback.
 - **Allowance**: the number of Studies and Products that the Licensee's tier includes (Schedule C).
 
 ## 4. The grant
@@ -42,29 +42,25 @@ Not for diagnosis or treatment. Not cleared by the FDA or any regulator.
 
 4.2 Field of use: research, product development, education, and products the Licensee takes through its own regulatory clearance. Diagnosis or treatment use is not allowed unless the Licensee holds its own clearance for that use (section 9).
 
-4.3 What the tiers may ship. Under Startup, Builder and Growth, the Licensee may use a Covered Model or a Derived Model inside its own Products, including a hosted service or software it sells, as long as the weights stay on Controlled Systems. Delivering the weights themselves to others (installed software, devices, scanners, PACS, or platforms run by someone else) is Enterprise / OEM only (section 6.4 and Schedule C). Everything not granted is reserved.
+4.3 What the tiers may ship. Under Practice, Clinic / Team, Growth, and Hospital & Health System, the Licensee may use a Covered Model only inside its own Controlled Systems or non-diagnostic workflows within the tier's Allowance, and may never redistribute, expose, or deliver the weights to third parties. Delivering the weights themselves to others (installed software, devices, scanners, PACS, or platforms run by someone else) is Enterprise / OEM only (section 6.4 and Schedule C). Everything not granted is reserved.
 
 4.4 Assignment. The Licensee may assign this licence to a successor that acquires its business or the Product, by written notice to LunarWerx. The successor takes the licence on these terms. Any other assignment or transfer needs LunarWerx's written consent.
 
-## 5. The Evaluation tier
+## 5. Starting and pilots (no free weight downloads)
 
-5.1 The Evaluation tier is free. It lasts 60 days and covers 500 Studies in total.
+5.1 To prevent unauthorized copying and distillation, LunarWerx does not provide free downloadable model weights or a free self-serve evaluation tier.
 
-5.2 It is for internal testing only. No customers use it, and no patient's care depends on it.
+5.2 Solo practitioners, chiropractors, educators, and researchers may start on the **Practice** monthly tier ($79/month) and cancel before the next renewal if it is not a fit.
 
-5.3 The Licensee asks for it from a work email address, at contact@lunarwerx.com. It starts when LunarWerx sends the Licensee its own marked evaluation copy, and the 60 days run from that day.
-
-5.4 It needs no reports (section 7.1 does not apply to it).
-
-5.5 It never turns into a paid plan by itself. When the 60 days or the 500 Studies run out, Commercial Use stops unless the Licensee buys a tier.
+5.3 Hospitals, health systems, and Enterprise/OEM evaluators may request a controlled, NDA-governed institutional pilot by writing from a work email address to contact@lunarwerx.com.
 
 ## 6. Tiers, prices, allowances and overage
 
-6.1 The tiers, prices and Allowances are in Schedule C. Prices are in US dollars. Startup is for a company less than 3 years from its incorporation that has raised under US$2M of equity or convertible financing (grants are not counted). The Licensee certifies this at purchase and at each renewal.
+6.1 The tiers, prices and Allowances are in Schedule C. Prices are in US dollars. Every tier is a recurring subscription (monthly or yearly) with no perpetual option and no perpetual fallback.
 
-6.2 Overage: above the monthly Allowance, Startup and Builder pay $0.15 a Study and Growth pays $0.06 a Study. Overage is billed from the quarterly report (section 7).
+6.2 Overage: above the monthly Allowance, Practice pays $0.35 a Study, Clinic / Team pays $0.20 a Study, Growth pays $0.08 a Study, and Hospital & Health System pays $0.04 a Study. Overage is billed from the quarterly report (section 7).
 
-6.3 Overage is capped. For Startup and Builder, in any quarter it never costs more than moving up to the next tier would have cost. For Growth, a quarter's overage never exceeds a quarter of the Enterprise / OEM floor: $7,500.
+6.3 Overage is capped. For Practice, Clinic / Team, and Growth, in any quarter overage never costs more than moving up to the next tier would have cost. For Hospital & Health System, a quarter's overage never exceeds a quarter of the Enterprise / OEM floor: $15,000.
 
 6.4 Enterprise / OEM is by agreement by email. It covers higher volumes, distribution inside a product, device or platform sold to others, terms for regulated products after the Licensee's own validation and clearance, a per-device royalty option, and custom training and integration by quote.
 
@@ -74,7 +70,7 @@ Not for diagnosis or treatment. Not cleared by the FDA or any regulator.
 
 ## 7. Reporting, records and audit
 
-7.1 Each quarter the Licensee sends a count-only report: the number of Studies, by month. It contains no patient data. The Evaluation tier needs no reports.
+7.1 Each quarter the Licensee sends a count-only report: the number of Studies, by month. It contains no patient data.
 
 7.2 The Licensee keeps the records behind each report for 2 years.
 
@@ -91,6 +87,8 @@ Not for diagnosis or treatment. Not cleared by the FDA or any regulator.
 8.3 Removing or altering a mark, or a notice or credit in Schedule B, is a breach of this licence.
 
 8.4 The Licensee does not use a Covered Model, or a Derived Model, outside its Allowance or field of use.
+
+8.5 **No distillation or competing training.** The Licensee may not use any Covered Model, its weights, or its outputs to train, fine-tune, benchmark for extraction, or distill a competing AI or machine-learning model, unless expressly authorized in writing under an Enterprise / OEM agreement.
 
 ## 9. Regulatory
 
@@ -137,7 +135,7 @@ Every paid tier gets:
 
 ## 14. Limitation of liability
 
-14.1 LunarWerx's total liability under or about this licence, the indemnity in section 13 and everything else together, is capped at the fees the Licensee paid in the 12 months before the claim (12 months' fees). For the free Evaluation tier no fees are paid, so the fee-based cap is zero.
+14.1 LunarWerx's total liability under or about this licence, the indemnity in section 13 and everything else together, is capped at the fees the Licensee paid in the 12 months before the claim (12 months' fees).
 
 14.2 The cap never limits fees the Licensee owes, or a party's liability for a claim about use outside this licence.
 
@@ -147,9 +145,9 @@ Every paid tier gets:
 
 15.1 The licence runs for the Term and renews as section 6.6 says. It ends when the Licensee cancels, or when a fee stays unpaid 30 days after it is due. Annual invoiced terms are arranged by email and end at the end of the invoiced year unless renewed.
 
-15.2 If a party breaches this licence, the other gives written notice. The breach ends the licence only if it is not cured within 32 days of that notice, as under PolyForm.
+15.2 If a party breaches this licence, the other gives written notice. The breach ends the licence only if it is not cured within 32 days of that notice.
 
-15.3 When the licence ends, Commercial Use stops, including of Derived Models, and the Licensee deletes its copies of the Covered Models, except as PolyForm allows.
+15.3 When the subscription ends, lapses, or is cancelled, all rights to use the Covered Models and any Derived Models stop immediately, and the Licensee deletes its copies of the Covered Models. There is no perpetual licence or perpetual fallback.
 
 15.4 These survive the end: section 7 (audit, for 2 years), section 8 (restrictions, including marks), section 10 (ownership), sections 12 to 14 (disclaimers, indemnity and liability) and section 17 (law).
 
@@ -316,14 +314,14 @@ Credits:
 
 | Tier | Price | Allowance |
 |---|---|---|
-| Evaluation | free, 60 days | 500 Studies in total; internal testing only; no customers, no patients' care; no reports due. Asked for from a work email address; starts when LunarWerx sends the Licensee's own marked evaluation copy; never turns into a paid plan by itself. |
-| Startup | $1,500 a year | the Builder Allowance, for a company less than 3 years from incorporation that has raised under US$2M of equity or convertible financing, grants not counted (self-certified at purchase and at each renewal); the weights stay on the Licensee's Controlled Systems |
-| Builder | $300 a month or $3,000 a year | 2,000 Studies a month; 1 Product or internal tool; the weights stay on the Licensee's Controlled Systems |
-| Growth | $15,000 a year | 25,000 Studies a month; up to 3 Products or internal tools; the weights stay on the Licensee's Controlled Systems; overage capped at $7,500 a quarter |
-| Enterprise / OEM | from $30,000 a year, by agreement (email) | higher volumes; delivering the weights to others (installed software, devices, scanners, PACS, platforms run by someone else), which no other tier allows; terms for regulated products after the Licensee's own validation and clearance; a per-device royalty option; custom training and integration by quote |
+| Practice | $79 a month or $790 a year | 250 Studies a month; 1 location or seat; solo practitioners, chiropractors, physical therapists, educators and independent researchers; non-diagnostic 3D visualization and education only; no weight redistribution or distillation; overage $0.35 a Study (capped at Clinic / Team) |
+| Clinic / Team | $249 a month or $2,490 a year | 1,500 Studies a month; up to 5 seats; 1 internal tool or product on Controlled Systems; multi-provider clinics, research labs and early-stage startups; overage $0.20 a Study (capped at Growth) |
+| Growth | $1,250 a month or $12,500 a year | 15,000 Studies a month; up to 3 products or internal tools on Controlled Systems; priority email support and full documentation/SBOM pack; overage $0.08 a Study (capped at Hospital & Health System) |
+| Hospital & Health System | $3,500 a month or $35,000 a year | 75,000 Studies a month; unlimited internal sites and users on Controlled Systems; marked weights and full documentation/SBOM pack; PO/invoice and W-9 available; overage $0.04 a Study (capped at $15,000 a quarter) |
+| Enterprise / OEM | from $60,000 a year, by agreement (email) | higher or unlimited volumes; delivering the weights to others (installed software, devices, scanners, PACS, platforms run by someone else), which no other tier allows; terms for regulated products after the Licensee's own validation and clearance; a per-device royalty option; custom training and integration by quote |
 
-Overage above the monthly Allowance: Startup and Builder $0.15 a Study, Growth $0.06 a Study, capped at the cost of the next tier for Startup and Builder, and at $7,500 a quarter for Growth (section 6.3). Section 4.3 sets what each tier may ship.
+All paid tiers are recurring subscriptions (monthly or yearly) with no perpetual option and no perpetual fallback. Overage above the monthly Allowance is billed from the quarterly report (section 7). Section 4.3 sets what each tier may ship.
 
 Not for diagnosis or treatment. Not cleared by the FDA or any regulator.
 
-Required Notice: Copyright (c) 2026 LunarWerx (https://github.com/LunarWerxs)
+Required Notice: Copyright (c) 2026 LunarWerx LLC. All Rights Reserved.

@@ -74,18 +74,17 @@ main .eyebrow { font-size: 0.9375rem; font-weight: 600; letter-spacing: 0; text-
    so the caption may run as wide as the room the move leaves. */
 .hero-stage .hero3d .hero3d__cap { max-width: min(26rem, calc(50% - 80px)); }
 @media (min-width: 960px) { .hero-stage .hero3d .hero3d__cap { max-width: min(26rem, calc(50% + clamp(200px, 36cqi, 260px) / 2 - 56px)); } }
-/* Phones held upright: the stage is too narrow for the buttons or the caption beside the body, so both sit in a tray
-   under it, the buttons first, and the body fades into the tray. The canvas and the poster stop above the tray (hero3d.css). */
+/* Phones held upright: keep the 3D body, view buttons and caption compact so the whole hero stays scannable. */
 @media (max-width: 649px) and (orientation: portrait) {
-  .stage-box { --hero3d-tray: 236px; height: calc(clamp(300px, 52vh, 560px) + var(--hero3d-tray)); height: calc(clamp(300px, 52svh, 560px) + var(--hero3d-tray)); }
-  .hero-stage .hero3d::after { content: ""; position: absolute; inset-inline: 0; bottom: var(--hero3d-tray); z-index: 1; height: 56px; background: linear-gradient(to bottom, transparent, var(--lightbox)); pointer-events: none; }
-  .hero-stage .hero3d .hero3d__modes { left: 50%; right: auto; bottom: calc(var(--hero3d-tray) - 56px); transform: translateX(-50%); }
-  .hero-stage .hero3d .hero3d__cap { top: auto; bottom: 16px; inset-inline: 16px; max-width: none; text-align: center; text-wrap: balance; }
-  .hero-stage .hero3d .hero3d__view { inset-inline: 16px; max-width: none; inset-block-end: 88px; }
+  .stage-box { --hero3d-tray: 184px; height: calc(clamp(240px, 38vh, 360px) + var(--hero3d-tray)); height: calc(clamp(240px, 38svh, 360px) + var(--hero3d-tray)); }
+  .hero-stage .hero3d::after { content: ""; position: absolute; inset-inline: 0; bottom: var(--hero3d-tray); z-index: 1; height: 48px; background: linear-gradient(to bottom, transparent, var(--lightbox)); pointer-events: none; }
+  .hero-stage .hero3d .hero3d__modes { left: 50%; right: auto; bottom: calc(var(--hero3d-tray) - 52px); transform: translateX(-50%); }
+  .hero-stage .hero3d .hero3d__cap { top: auto; bottom: 12px; inset-inline: 14px; max-width: none; text-align: center; text-wrap: balance; font-size: 0.875rem; line-height: 1.4; }
+  .hero-stage .hero3d .hero3d__view { inset-inline: 14px; max-width: none; inset-block-end: 78px; }
   /* Without WebGL there are no View buttons and nothing to turn, so the tray keeps only the caption's first sentence. */
-  .stage-box:has(> .hero3d--static) { --hero3d-tray: 76px; }
+  .stage-box:has(> .hero3d--static) { --hero3d-tray: 72px; }
 }
-@media (max-width: 379px) and (orientation: portrait) { .stage-box { --hero3d-tray: 256px; } }
+@media (max-width: 379px) and (orientation: portrait) { .stage-box { --hero3d-tray: 204px; } }
 
 /* The sample CT card: a white card with a thin edge, so the black picture inside it reads against the black stage.
    While it loads (.is-loading, until ctdemo.js paints the first frame) the whole card is the viewer's near-black
@@ -298,15 +297,29 @@ main .eyebrow { font-size: 0.9375rem; font-weight: 600; letter-spacing: 0; text-
   .results-foot { flex-direction: column; align-items: stretch; }
 }
 
+/* Comparison table: smooth horizontal scroll with sticky first column on phones */
+.comp-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 0.9375rem; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-s); }
+.comp-table th, .comp-table td { padding: 11px 12px; vertical-align: top; }
+.comp-table thead th { background: var(--bg-soft); color: var(--ink); font-weight: 650; border-bottom: 1px solid var(--line-strong); }
+.comp-table tbody tr { border-bottom: 1px solid var(--line); }
+.comp-table tbody tr:last-child { border-bottom: 0; }
+@media (max-width: 719px) {
+  .comp-table { min-width: 560px; font-size: 0.875rem; }
+  .comp-table th:first-child, .comp-table td:first-child { position: sticky; left: 0; z-index: 1; background: var(--card); font-weight: 600; color: var(--ink); border-right: 1px solid var(--line); min-width: 124px; max-width: 144px; }
+  .comp-table thead th:first-child { background: var(--bg-soft); }
+}
+
 /* Phones: the scan cards, the result tiles and the price cards are swipe rows with the next card peeking in,
    so the home page is not a 12,000px stack (visitors called it very long). Ids outrank results.css, loaded after. */
 @media (max-width: 767px) {
   #scans .scan-grid, #results .result-tiles, #pricing .card-grid {
-    display: grid; grid-auto-flow: column; grid-auto-columns: 86%; grid-template-columns: none; align-items: stretch;
+    display: grid; grid-auto-flow: column; grid-auto-columns: 82%; grid-template-columns: none; align-items: stretch;
     gap: 12px; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: inline mandatory;
-    margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); padding-block-end: 10px;
+    -webkit-overflow-scrolling: touch;
+    margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); padding-block-end: 12px;
     scroll-padding-inline: var(--gutter); scrollbar-width: thin;
   }
   #scans .scan-grid > *, #results .result-tiles > *, #pricing .card-grid > * { scroll-snap-align: start; min-inline-size: 0; }
   #results .result-tiles > :last-child:nth-child(odd) { grid-column: auto; }
+  #scans .scan-grid::after, #results .result-tiles::after, #pricing .card-grid::after { content: ""; width: 4px; }
 }

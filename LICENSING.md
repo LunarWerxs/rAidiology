@@ -1,41 +1,30 @@
 # Licensing
 
-rAidiology's code is licensed under the **PolyForm Noncommercial License 1.0.0**, verbatim in
+rAidiology's code and covered weights are licensed under the **rAidiology Software License Agreement (Proprietary — All Rights Reserved)**, verbatim in
 [LICENSE](LICENSE).
 
-Required Notice: Copyright (c) 2026 LunarWerx (https://github.com/LunarWerxs)
+Required Notice: Copyright (c) 2026 LunarWerx LLC. All Rights Reserved.
 
-It is source-available, not open source: it is free for noncommercial use, and commercial use
-needs a separate paid licence from LunarWerx. **The LICENSE text is what binds.** Everything on
-this page marked "LunarWerx reads this as" is LunarWerx's interpretation, not licence text.
+It is proprietary software, not open source: the local browser DICOM viewer (`site/`) is free for personal non-commercial viewing of your own scan, while all seven AI research models require an active paid recurring subscription from LunarWerx ([COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)). There are no free downloadable model weights and no perpetual license. **The LICENSE text is what binds.** Everything on
+this page explaining scope is LunarWerx's plain-English summary, not licence text.
 
 ## Free to use
 
-The licence allows two kinds of free use.
+Only one thing is free:
 
-- **Personal use.** In the licence's words: "Personal use for research, experiment, and testing for
-  the benefit of public knowledge, personal study, private entertainment, hobby projects, amateur
-  pursuits, or religious observance, without any anticipated commercial application".
-  LunarWerx reads this as covering a person looking at their own scan to understand it.
-- **Noncommercial organisations.** In the licence's words: "Use by any charitable organization,
-  educational institution, public research organization, public safety or health organization,
-  environmental protection organization, or government institution is use for a permitted purpose
-  regardless of the source of funding or obligations resulting from the funding."
-  LunarWerx reads this as letting such organisations use rAidiology's own code free. It does not
-  cover third-party weights or data (the tables below), and rAidiology must not be used for
-  diagnosis or treatment decisions in any setting.
+- **Personal browser viewing.** Private, individual use of the local browser DICOM viewer (`site/`) to look at your own scan or the sample CT on your own device, not connected to any business, employment, contracting, client work, commercial product, monetization, or paid service. No AI model weights are included.
 
-## Needs a commercial licence
+## Needs a paid subscription
 
-Any other use with an anticipated commercial application. LunarWerx reads this as including:
+Every use of the seven AI research models (including by solo practitioners, chiropractors, clinics, universities, schools, charities, non-profits, businesses, hospitals, insurers, law firms, and government offices) requires an active paid recurring subscription at [https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md):
 
-- clinicians, private clinics, private hospitals and imaging centres using it in paid work;
-- insurers, claims adjusters, law firms and expert witnesses;
-- running it to support an insurance or legal claim for money (ask first if that is you);
-- companies building a product or service on it, including a hosted app, an API or an MCP server.
+- **Practice** ($79/month or $790/year): solo practitioners, chiropractors, physical therapists, educators, and independent researchers (250 studies/month).
+- **Clinic / Team** ($249/month or $2,490/year): multi-provider clinics, research labs, and early-stage startups (1,500 studies/month).
+- **Growth** ($1,250/month or $12,500/year): commercial software/API teams and regional imaging groups (15,000 studies/month).
+- **Hospital & Health System** ($3,500/month or $35,000/year): hospitals, health systems, and government agencies (75,000 studies/month).
+- **Enterprise / OEM** (from $60,000/year): device/PACS OEMs delivering weights inside products or pursuing their own regulatory clearance.
 
-Commercial licences: contact LunarWerx (https://github.com/LunarWerxs). LunarWerx can license only
-code it owns: outside contributions need a copyright assignment first.
+Paid subscriptions are recurring only (monthly or yearly) with no perpetual option. Commercial licences: see [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md) or contact LunarWerx (contact@lunarwerx.com). LunarWerx can license only code it owns: outside contributions need a CLA/grant first.
 
 ## A hosted rAidiology
 

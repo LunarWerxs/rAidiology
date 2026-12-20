@@ -6,10 +6,10 @@ body:
   - type: markdown
     attributes:
       value: |
-        rAidiology is free for noncommercial use under the PolyForm Noncommercial License 1.0.0.
-        Commercial use, internal tools and testing included, needs a separate licence from LunarWerx.
+        The local browser viewer is free for personal non-commercial viewing only. All seven AI models are proprietary and require an active paid recurring subscription under the rAidiology Commercial License (no perpetual license).
+        Commercial, business, and government use, internal tools and testing included, needs a separate licence from LunarWerx.
 
-        The **60-day evaluation is free** (500 studies in total, internal testing only) and needs no
+        Start online at https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md (Practice from $79/month, Clinic $249/month, Growth $1,250/month, Hospital $3,500/month). Use this form for Enterprise / OEM quotes (from $60,000/year), PO/invoice billing, or NDA-governed institutional pilots.
         sign-up and no issue. The paid tiers, in US dollars:
 
         - **Startup:** $1,500 a year (the Builder allowance, for a company under 3 years old that has raised under US$2M)

@@ -280,7 +280,7 @@
           "url": "https://doi.org/10.6084/m9.figshare.32086362.v1"
         }
       ],
-      "weights": "On request on Hugging Face: https://huggingface.co/LunarWerx/rAidiology-chest-xray",
+      "weights": "Licensed subscription only: pricing.html",
       "card": "release/cards/chest-xray.md"
     },
     {
@@ -459,7 +459,7 @@
           "url": "https://zenodo.org/records/10047292"
         }
       ],
-      "weights": "On request on Hugging Face: https://huggingface.co/LunarWerx/rAidiology-ct-segmenter",
+      "weights": "Licensed subscription only: pricing.html",
       "card": "release/cards/ct-segmenter.md"
     },
     {
@@ -629,7 +629,7 @@
           "url": "https://doi.org/10.17632/s6bgczr8s2.2"
         }
       ],
-      "weights": "On request on Hugging Face: https://huggingface.co/LunarWerx/rAidiology-disc-grader",
+      "weights": "Licensed subscription only: pricing.html",
       "card": "release/cards/disc-grader.md"
     },
     {
@@ -766,7 +766,7 @@
           "url": "https://nihcc.app.box.com/v/ChestXray-NIHCC"
         }
       ],
-      "weights": "On request on Hugging Face: https://huggingface.co/LunarWerx/rAidiology-fracture-detector",
+      "weights": "Licensed subscription only: pricing.html",
       "card": "release/cards/fracture-detector.md"
     },
     {
@@ -870,7 +870,7 @@
           "url": "https://doi.org/10.7937/K9/TCIA.2015.UZLSU3FL"
         }
       ],
-      "weights": "On request on Hugging Face: https://huggingface.co/LunarWerx/rAidiology-lung-nodules",
+      "weights": "Licensed subscription only: pricing.html",
       "card": "release/cards/lung-nodules.md"
     },
     {
@@ -882,13 +882,13 @@
       "headline": [
         {
           "metric": "AUROC",
-          "label": "Agreement with CMMD's benign/malignant labels, per picture",
-          "value": 0.793,
-          "low": 0.774,
-          "high": 0.811,
+          "label": "Agreement with CMMD's benign/malignant labels, per picture (bilateral two-view)",
+          "value": 0.7975,
+          "low": 0.7754,
+          "high": 0.8174,
           "held_out": false,
           "set": "CMMD: 3,744 pictures of 1,775 patients, five folds split by patient",
-          "version": "v29, v30, v34, v35 and v38 read together",
+          "version": "v212 (bilateral two-view)",
           "source": {
             "file": "release/cards/mammography.md",
             "line": 37
@@ -974,7 +974,7 @@
           "url": "https://nihcc.app.box.com/v/ChestXray-NIHCC"
         }
       ],
-      "weights": "On request on Hugging Face: https://huggingface.co/LunarWerx/rAidiology-mammography",
+      "weights": "Licensed subscription only: pricing.html",
       "card": "release/cards/mammography.md"
     },
     {
@@ -1117,7 +1117,7 @@
           "url": "https://data.mendeley.com/datasets/5jdfdgp762/1"
         }
       ],
-      "weights": "On request on Hugging Face: https://huggingface.co/LunarWerx/rAidiology-spine-xray-corners",
+      "weights": "Licensed subscription only: pricing.html",
       "card": "release/cards/spine-xray-corners.md"
     }
   ]

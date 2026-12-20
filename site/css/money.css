@@ -55,9 +55,15 @@ main a.btn { overflow-wrap: normal; }
 .included h3 { margin-bottom: 8px; }
 .included p { margin: 0; color: var(--muted); font-size: 0.9375rem; line-height: 1.55; }
 @media (max-width: 719px) {
-  .included .card { display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 16px; padding: 20px; }
+  .plans > .plan { padding: 20px 18px; margin-bottom: 16px; }
+  .price { margin-bottom: 14px; }
+  .ticks { margin-bottom: 16px; padding-top: 14px; font-size: 0.9375rem; }
+  .ticks li + li { margin-top: 8px; }
+  .plan-cta .btn { min-height: 48px; }
+  .plans-note { margin-top: 16px; }
+  .included .card { display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 16px; padding: 18px; }
   .included .inc-ic { grid-row: span 2; margin: 0; }
-  .included h3 { font-size: 1.125rem; margin: 9px 0 6px; }
+  .included h3 { font-size: 1.0625rem; margin: 6px 0 4px; }
 }
 
 /* What the licence covers: five pictures in black frames; on a phone, a list with thumbnails */
@@ -67,7 +73,7 @@ main a.btn { overflow-wrap: normal; }
 .covered .tile figcaption { display: none; }
 .covered p { margin: 0; color: var(--ink); font-weight: 600; line-height: 1.35; }
 @media (min-width: 720px) {
-  .covered { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--sp-3) var(--sp-2); }
+  .covered { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--sp-3) var(--sp-2); }
   .covered li { display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
   .covered .tile { aspect-ratio: 4 / 5; }
   .covered .tile figcaption { display: block; }

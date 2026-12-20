@@ -1,133 +1,91 @@
-Required Notice: Copyright (c) 2026 LunarWerx (https://github.com/LunarWerxs)
+# rAidiology Software License Agreement (Proprietary - All Rights Reserved)
 
-# PolyForm Noncommercial License 1.0.0
+**Required Notice:** Copyright (c) 2026 LunarWerx LLC. All Rights Reserved.
 
-<https://polyformproject.org/licenses/noncommercial/1.0.0>
+> **Research & Education Only - Not a Medical Device.** rAidiology is not cleared or approved by the FDA or any other regulator. It is provided solely for education and research and must not be used for clinical diagnosis, treatment, or patient-care decisions in any setting.
 
-## Acceptance
+## Plain-English Summary
 
-In order to get any license under these terms, you must agree
-to them as both strict obligations and conditions to all
-your licenses.
+- **Free local browser viewer only:** Individuals may use the browser DICOM viewer (`site/`) for free, locally on their own device, solely for personal non-commercial viewing of their own scans. **No AI model weights are included in the free tier.**
+- **All 7 AI models require a paid recurring subscription:** There are no free, personal, academic, or non-profit downloadable model weights. Any access to or use of the seven rAidiology AI models (Practice, Clinic / Team, Growth, Hospital & Health System, or Enterprise / OEM) requires an active paid recurring subscription under `COMMERCIAL-LICENSE.md`.
+- **Subscription only - no perpetual license:** Paid licenses are recurring subscriptions (monthly or yearly). All rights to use the models and any derived models stop immediately when the subscription lapses or is cancelled.
+- **No theft, extraction, distillation, or redistribution:** You may not extract, copy, redistribute, resell, mirror, bundle, or use any model weights or model outputs to train or distill competing models.
+- **Not a medical device:** rAidiology is not cleared or approved by the FDA or any regulator and may not be used for diagnosis or treatment decisions.
 
-## Copyright License
+*This summary is for convenience only; the binding terms are below.*
 
-The licensor grants you a copyright license for the
-software to do everything you might do with the software
-that would otherwise infringe the licensor's copyright
-in it for any permitted purpose.  However, you may
-only distribute the software according to [Distribution
-License](#distribution-license) and make changes or new works
-based on the software according to [Changes and New Works
-License](#changes-and-new-works-license).
+---
 
-## Distribution License
+## 1. Definitions
 
-The licensor grants you an additional copyright license
-to distribute copies of the software.  Your license
-to distribute covers distributing the software with
-changes and new works permitted by [Changes and New Works
-License](#changes-and-new-works-license).
+- **"Licensor"** means **LunarWerx LLC**, a Missouri limited liability company.
+- **"Browser Viewer"** means the client-side DICOM viewer and sample CT interface in `site/` (excluding any AI model weights, training pipelines, or unlicensed personal medical scan data).
+- **"Covered Models"** means the seven proprietary AI research models listed in Schedule A of `COMMERCIAL-LICENSE.md`, including their weights, architectures, and training pipelines.
+- **"Software"** means rAidiology, including the Browser Viewer, source code, documentation, local tools, and Covered Models.
+- **"You"** means the individual or legal entity downloading, installing, accessing, or using the Software.
+- **"Personal Non-Commercial Viewing"** means private, individual use of the Browser Viewer locally on your own device to view your own scan, not connected to any business, employment, contracting, client work, commercial product, monetization, or paid service.
 
-## Notices
+## 2. Grant of License
 
-You must ensure that anyone who gets a copy of any part of
-the software from you also gets a copy of these terms or the
-URL for them above, as well as copies of any plain-text lines
-beginning with `Required Notice:` that the licensor provided
-with the software.  For example:
+Subject to your compliance with this Agreement, Licensor grants you a limited, revocable, non-exclusive, non-transferable, non-sublicensable license as follows:
 
-> Required Notice: Copyright Yoyodyne, Inc. (http://example.com)
+- **Free Browser Viewer Only:** Individuals engaging in Personal Non-Commercial Viewing may use the Browser Viewer free of charge. This free grant **never** includes any right to download, access, copy, run, fine-tune, distill, or redistribute any Covered Model weights or training pipelines.
+- **Paid Recurring Subscription for AI Models:** Any access to, execution of, or use of the Covered Models (including by individuals, solo practitioners, chiropractors, clinics, universities, charities, non-profits, businesses, hospitals, insurers, law firms, and government agencies) requires an active paid recurring subscription under the rAidiology Commercial License (`COMMERCIAL-LICENSE.md`, pricing at https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md: Practice US$79/month or US$790/year; Clinic / Team US$249/month or US$2,490/year; Growth US$1,250/month or US$12,500/year; Hospital & Health System US$3,500/month or US$35,000/year; Enterprise / OEM from US$60,000/year by agreement). **There is no perpetual license and no free model-weight tier.**
 
-## Changes and New Works License
+No other rights or licenses are granted, expressly or by implication.
 
-The licensor grants you an additional copyright license to
-make changes and new works based on the software for any
-permitted purpose.
+## 3. Restrictions
 
-## Patent License
+Except as expressly permitted by an active paid subscription under `COMMERCIAL-LICENSE.md` or mandatory applicable law, you may **not**:
 
-The licensor grants you a patent license for the software that
-covers patent claims the licensor can license, or becomes able
-to license, that you would infringe by using the software.
+1. Access, download, copy, redistribute, republish, mirror, bundle, rent, lease, lend, sell, resell, or sublicense the Covered Models or model weights (in whole or in part).
+2. Host or operate the Software or Covered Models as a service, SaaS, API, MCP server, or managed platform for third parties.
+3. Modify, adapt, translate, or create derivative works, fine-tuned models, or distilled models based on the Covered Models, their weights, or their outputs.
+4. Use any Covered Model or its outputs to train, fine-tune, validate, or distill a competing AI or machine-learning model.
+5. Reverse engineer, decompile, disassemble, or attempt to extract weights, parameters, or proprietary source code from the Software.
+6. Bypass, disable, tamper with, or circumvent any licensing, gating, marking, entitlement, rate-limit, version-retirement, or security mechanism in the Software.
+7. Remove, obscure, or alter any `Required Notice:` line, copyright, trademark, dataset credit, attribution, or license notice.
+8. Share login credentials, API keys, or marked weight copies with any unauthorized person or entity.
+9. Use the Software or Covered Models for clinical diagnosis, treatment decisions, or patient care, or attempt to re-identify any individual in any dataset or scan.
 
-## Noncommercial Purposes
+## 4. Updates, Feature Changes, and Version Retirement
 
-Any noncommercial purpose is a permitted purpose.
+Licensor may update, modify, add, change, or discontinue features or models of the Software at any time. Licensor may also retire older versions of the Software and require you to update to a newer supported version to continue using certain features or connected services. Licensor has no obligation to provide updates or support for retired versions.
 
-## Personal Uses
+## 5. Ownership & Excluded Personal Scan Data
 
-Personal use for research, experiment, and testing for
-the benefit of public knowledge, personal study, private
-entertainment, hobby projects, amateur pursuits, or religious
-observance, without any anticipated commercial application,
-is use for a permitted purpose.
+The Software is licensed, not sold. Licensor retains all right, title, and interest in and to the Software, including all copyrights, trademarks, trade secrets, patents, and other intellectual property rights. **All Rights Reserved.**
 
-## Noncommercial Organizations
+The owner's personal medical scan files (including scan images, 3D meshes, radiology comparisons, and readings in `site/data/` other than `report.sample.json` and `models/`, as well as `cases/owner/`) are private personal medical data, are not licensed under this Agreement, and may not be copied, distributed, or reused for any purpose.
 
-Use by any charitable organization, educational institution,
-public research organization, public safety or health
-organization, environmental protection organization,
-or government institution is use for a permitted purpose
-regardless of the source of funding or obligations resulting
-from the funding.
+## 6. Third-Party Components & Datasets
 
-## Fair Use
+The Software may include, interoperate with, or be trained on third-party open-source components and datasets governed by their respective licenses and attribution requirements, documented in `LICENSING.md` and each model card. Nothing in this Agreement restricts your rights under applicable third-party open-source licenses solely with respect to those components, and any required third-party attributions and notices must travel with every copy.
 
-You may have "fair use" rights for the software under the
-law. These terms do not limit them.
+## 7. Not a Medical Device
 
-## No Other Rights
+rAidiology is not cleared or approved by the U.S. Food and Drug Administration (FDA) or any other regulatory authority. It is provided for education and research only and is not intended to diagnose, treat, cure, mitigate, or prevent any disease or medical condition.
 
-These terms do not allow you to sublicense or transfer any of
-your licenses to anyone else, or prevent the licensor from
-granting licenses to anyone else.  These terms do not imply
-any other licenses.
+## 8. Termination
 
-## Patent Defense
+This Agreement is effective until terminated. Your license terminates immediately and automatically if you fail to comply with any term of this Agreement (or, where written breach notice is given under a separate commercial agreement, if uncured within the applicable cure period), or for paid subscriptions, when your recurring subscription lapses, expires, or is cancelled. Upon termination, you must cease all use of the Covered Models (including any Derived Models) and destroy all copies in your possession.
 
-If you make any written claim that the software infringes or
-contributes to infringement of any patent, your patent license
-for the software granted under these terms ends immediately. If
-your company makes such a claim, your patent license ends
-immediately for work on behalf of your company.
+## 9. Disclaimer of Warranty
 
-## Violations
+**THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE," WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, NON-INFRINGEMENT, OR CLINICAL ACCURACY.**
 
-The first time you are notified in writing that you have
-violated any of these terms, or done anything with the software
-not covered by your licenses, your licenses can nonetheless
-continue if you come into full compliance with these terms,
-and take practical steps to correct past violations, within
-32 days of receiving notice.  Otherwise, all your licenses
-end immediately.
+## 10. Limitation of Liability
 
-## No Liability
+**TO THE MAXIMUM EXTENT PERMITTED BY LAW, IN NO EVENT SHALL LICENSOR BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, EXEMPLARY, OR PUNITIVE DAMAGES, OR ANY LOSS OF PROFITS, DATA, OR BUSINESS, ARISING OUT OF OR RELATED TO THIS AGREEMENT OR YOUR USE OF THE SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES. LICENSOR'S TOTAL AGGREGATE LIABILITY SHALL NOT EXCEED THE GREATER OF (A) THE AMOUNT YOU PAID TO LICENSOR FOR THE SOFTWARE IN THE TWELVE (12) MONTHS PRECEDING THE CLAIM, OR (B) US$10.00.**
 
-***As far as the law allows, the software comes as is, without
-any warranty or condition, and the licensor will not be liable
-to you for any damages arising out of these terms or the use
-or nature of the software, under any kind of legal claim.***
+## 11. Governing Law
 
-## Definitions
+This Agreement is governed by the laws of the State of Missouri, United States of America, without regard to conflict-of-law principles. Any dispute arising out of or relating to this Agreement shall be brought exclusively in the state or federal courts located in Missouri.
 
-The **licensor** is the individual or entity offering these
-terms, and the **software** is the software the licensor makes
-available under these terms.
+## 12. Contact & Commercial Licensing
 
-**You** refers to the individual or entity agreeing to these
-terms.
-
-**Your company** is any legal entity, sole proprietorship,
-or other kind of organization that you work for, plus all
-organizations that have control over, are under the control of,
-or are under common control with that organization.  **Control**
-means ownership of substantially all the assets of an entity,
-or the power to direct its management and policies by vote,
-contract, or otherwise.  Control can be direct or indirect.
-
-**Your licenses** are all the licenses granted to you for the
-software under these terms.
-
-**Use** means anything you do with the software requiring one
-of your licenses.
+For subscription licensing, institutional pilots, PO/invoice billing, or Enterprise/OEM agreements:
+- Email: contact@lunarwerx.com
+- Commercial Terms: https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md
+- Pricing: https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md
+- Third-Party Notices: https://github.com/LunarWerxs/rAidiology/blob/main/LICENSING.md
