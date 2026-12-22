@@ -16,7 +16,7 @@ Not for diagnosis or treatment. Not cleared by the FDA or any regulator.
 
 ## 2. How this sits beside the rAidiology Software License
 
-2.1 The Browser Viewer (`site/`) is governed by the **rAidiology Software License Agreement (Proprietary - All Rights Reserved)** in the file `LICENSE`, which stays free for personal non-commercial viewing of a user's own scan only.
+2.1 The Browser Viewer (`site/`) is governed by the **rAidiology Software License Agreement (Proprietary - All Rights Reserved)** in the file `LICENSE`, which is free for personal non-commercial viewing of a user's own scan only.
 
 2.2 All seven Covered Models are proprietary and **require an active paid recurring subscription under this licence** for every user and organization: solo practices, chiropractors, clinics, universities, charities, non-profits, businesses, hospitals, insurers, law firms, and government agencies. There is no free model-weight tier and no perpetual licence.
 
