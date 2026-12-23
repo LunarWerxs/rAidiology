@@ -1,24 +1,22 @@
-<p align="center">
-  <img src="site/img/logo-512.png" alt="rAidiology logo" width="140">
-</p>
+<a href="https://raidiology.lunarwerx.com/"><img src="site/img/readme.webp" alt="rAidiology: look inside a real scan, in your browser. CT, MRI, X-ray and mammogram pictures" width="100%"></a>
 
-<h1 align="center">rAidiology</h1>
+# rAidiology
 
-<p align="center">A free local scan viewer that runs in your browser, with seven proprietary AI research models licensed by recurring subscription from $79/month (Practice) to $35,000/year (Hospital) and $60,000+/year (Enterprise/OEM).</p>
+A free scan viewer that runs in your browser. Open your own CT, MRI, X-ray or mammogram and look through it, or explore a sample in 3D.
 
-<p align="center">
-  <a href="LICENSE"><img alt="License: Proprietary - All Rights Reserved" src="https://img.shields.io/badge/license-Proprietary_(Subscription_Only)-blue"></a>
-  <a href="https://discord.gg/PsWpeNUzhk"><img alt="Discord" src="https://img.shields.io/badge/Discord-join_the_community-5865F2?logo=discord&logoColor=white"></a>
-  <img alt="Not a medical device" src="https://img.shields.io/badge/not_a_medical_device-for_education_and_research-lightgrey">
-</p>
+**[Open the viewer](https://raidiology.lunarwerx.com/)** · [Research results](#research-results) · [Run it yourself](#run-it-on-your-own-computer) · [Commercial licence](#commercial-licence)
 
-![rAidiology home page](site/img/screenshot-home.png)
+[![Stars](https://img.shields.io/github/stars/LunarWerxs/rAidiology?color=f6b02e)](https://github.com/LunarWerxs/rAidiology/stargazers) [![Discord](https://img.shields.io/badge/Discord-join_the_community-5865F2?logo=discord&logoColor=white)](https://discord.gg/PsWpeNUzhk)
 
-## What it is
+## TL;DR
 
-rAidiology is a scan viewer that runs in your browser at **[raidiology.lunarwerx.com](https://raidiology.lunarwerx.com/)**. Open the pictures from your own scan and look through them, including a sample in 3D. Nothing is uploaded.
+- **Nothing is uploaded.** Your scan stays on your computer.
+- **CT, MRI, X-ray and mammograms**, with a sample scan in 3D.
+- **Seven research models of our own**, each with a card saying how it was tested and what it cannot do.
+- **For education and research.** It is not a medical device.
+- **The viewer is free.** The models are licensed by subscription. [Prices](#commercial-licence)
 
-It also documents seven proprietary research models, built for education and research. Each has a card that says what it was trained on, how it was tested and what it does not do. Model weights are not publicly downloadable and require an active paid subscription ([pricing](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md)).
+<img src="site/img/screenshot-home.png" alt="The rAidiology home page" width="100%">
 
 ## Scans it covers
 
@@ -66,7 +64,21 @@ python serve.py                    # or just the bare site, caching off
 
 The site in `site/` is static: no build step, no npm. Opening a page straight from disk does not work, because browsers block module loading from `file://`. Model weights go in `models/<key>/`. The MCP server in [mcp/](mcp/README.md) lets your own AI assistant run the research models on your own machine; the viewer opens only the anatomy outlines it leaves behind.
 
+## What it is
+
+<details>
+<summary>More about the viewer and the models</summary>
+
+rAidiology is a scan viewer that runs in your browser at **[raidiology.lunarwerx.com](https://raidiology.lunarwerx.com/)**. Open the pictures from your own scan and look through them, including a sample in 3D. Nothing is uploaded.
+
+It also documents seven proprietary research models, built for education and research. Each has a card that says what it was trained on, how it was tested and what it does not do. Model weights are not publicly downloadable and require an active paid subscription ([pricing](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md)).
+
+</details>
+
 ## The research models
+
+<details>
+<summary>What each model reads</summary>
 
 All seven AI models are **proprietary** and are **no longer available for free download on Hugging Face or GitHub**. Access requires an active paid recurring subscription at [https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md](https://github.com/LunarWerxs/rAidiology/blob/main/COMMERCIAL-LICENSE.md). No perpetual licence is offered, and weight redistribution or distillation is prohibited.
 
@@ -80,7 +92,12 @@ All seven AI models are **proprietary** and are **no longer available for free d
 | Mammogram research model | Mammogram | [card](release/cards/mammography.md) |
 | Spine X-ray corner reader | Lumbar spine X-ray | [card](release/cards/spine-xray-corners.md) |
 
+</details>
+
 ## Repository layout
+
+<details>
+<summary>Where everything lives</summary>
 
 | Folder | What it holds |
 |---|---|
@@ -93,17 +110,20 @@ All seven AI models are **proprietary** and are **no longer available for free d
 
 Datasets and trained weights sit beside the repository, never in it. The repository holds no patient data: `site/data/` has only a made-up sample. Anything you make from your own scan stays on your computer, and `.gitignore` keeps it out of commits.
 
+</details>
+
 ## How the site is built
 
+<details>
+<summary>How the site is made</summary>
+
 The pages in `site/` are plain HTML, CSS and ES modules. The charts and the results table above are generated from `site/data/stats.json` by `release/site/build_charts.py` and `release/site/build_readme_table.py` (`--check` tells you if the table is out of date).
+
+</details>
 
 ## Contributing
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md). You sign the [CLA](CLA.md) once, by a comment on your pull request.
-
-## Community
-
-Join the [Discord](https://discord.gg/PsWpeNUzhk) or open a [GitHub issue](https://github.com/LunarWerxs/rAidiology/issues). Please do not post your own scans or health details in either place.
 
 ## Support the research
 
