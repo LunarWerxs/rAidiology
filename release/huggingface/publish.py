@@ -1,4 +1,4 @@
-"""Build one model repository for Hugging Face, and (only with --push) upload it as a gated repository.
+"""Build one model's folder (card, licence, weights) on this computer. It never uploads: see NEVER UPLOADED below.
 
 A card is a file in release/cards/ (for example release/cards/disc-grader.md). This script puts together a
 folder with three kinds of file:
@@ -14,34 +14,19 @@ file. Training logs, scores, fingerprints and scratch networks stay behind, and 
 other file names needs --include PATTERN. A name like segmenter-v121=PATH gives a folder another name in the
 repository, for when two folders have the same name (for example two folders called model).
 
-Run it once without --push. That is a dry run: it builds the folder in a temporary place, prints every file
-with its size and sha256, and uploads nothing. Read the list. Then run it again with --push.
+It prints every file with its size and sha256. Give --out FOLDER to keep the folder.
 
-  python release/huggingface/publish.py disc-grader --weights-dir ../Models/disc-grader-v133 \\
-      ../Models/disc-grader-v134 ../Models/disc-grader-v140 --repo-id YourOrg/rAidiology-disc-grader
-  python release/huggingface/publish.py disc-grader --weights-dir ../Models/disc-grader-v133 \\
-      ../Models/disc-grader-v134 ../Models/disc-grader-v140 --repo-id YourOrg/rAidiology-disc-grader --push
+  python release/huggingface/publish.py disc-grader --weights-dir ../Models/disc-grader-v133 --out FOLDER
 
 Links in a card must be full web addresses (http:// or https://) or a #anchor in the same card, because the card is
-shown on Hugging Face, outside this repository. A card with any other link is refused, and the line is named.
+also read outside this repository. A card with any other link is refused, and the line is named.
 
-Paid and free models get different gates, and there is no flag to change which. The paid models are the cards
-Schedule A of COMMERCIAL-LICENSE.md lists as covered. They go up on request only: a manual gate, so nobody downloads
-until review_requests.py answers (universities, schools, public research and health bodies and governments approved
-by their email address; everyone else declined with the way to the commercial licence and its free evaluation). A
-paid model's repository must be named rAidiology-<card>, the name the reviewer looks for. After pushing a paid model
-this script answers the requests once and installs the reviewer's timer, so the answering needs no one. The free
-models get the automatic gate: accept the licence form and you are in. The licence is the one list: move a model in
-or out of Schedule A and this script follows. If the licence is missing or its Schedule A cannot be read, nothing is
-built.
+The paid models are the cards Schedule A of COMMERCIAL-LICENSE.md lists as covered. If the licence is missing or its
+Schedule A cannot be read, nothing is built.
 
---push creates the repository as PRIVATE if it does not exist, uploads the folder, then turns on gated access
-(automatic for a free model, on request for a paid one, as above). The repository stays private:
-the weights are sold by subscription, so --public is refused, and so is a repository that is already public (gated or not).
-
-Login: this script never asks for, reads, prints or logs a token. huggingface_hub uses the login you made
-yourself (run `hf auth login`, or set HF_TOKEN in your own shell). Standard library plus huggingface_hub; the
-latter is imported only when --push runs."""
+NEVER UPLOADED (owner, 2026-12-25): the models are not put anywhere public, Hugging Face included, private or gated
+pages too, and the pages that were there have been removed. --push is refused and there is no upload code here. What is
+left builds a card, its licence and its weights into a folder on this computer. Standard library only."""
 import argparse
 import fnmatch
 import hashlib
@@ -86,17 +71,11 @@ HTML_LINK = re.compile(r"""(?:href|src)\s*=\s*["']([^"']*)""", re.I)  # <a href=
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 REPO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 MACHINE_PATH = re.compile(r"[A-Za-z]:[\\/]|/Users/|/home/")
-TOKENISH = re.compile(r"(hf_[A-Za-z0-9]{6,}|Bearer\s+\S+)")
 
 
 def die(message, code=2):
     print(f"error: {message}", file=sys.stderr)
     sys.exit(code)
-
-
-def scrub(text):
-    """Anything that looks like a Hugging Face token is hidden before an error is shown."""
-    return TOKENISH.sub("***", str(text))
 
 
 def sha256_of(path):
@@ -133,7 +112,7 @@ def blank_code(text):
 
 
 def check_links(name, text):
-    """A card is shown on Hugging Face, so a link into this repository (../../LICENSE) leads nowhere there. Refuse every
+    """A card is also read outside this repository, where a link into it (../../LICENSE) leads nowhere. Refuse every
     link target that is not a full web address or an anchor in the same card, and name each line."""
     clean = blank_code(text)
     bad = []
@@ -146,7 +125,7 @@ def check_links(name, text):
         shown = "; ".join(f"line {n}: '{t}'" for n, t in sorted(bad)[:12])
         more = f" (and {len(bad) - 12} more)" if len(bad) > 12 else ""
         die(f"release/cards/{name}.md has {len(bad)} link(s) that are not a full web address (http:// or https://) "
-            f"or a #anchor: {shown}{more}. The card is shown on Hugging Face, where a path in this repository leads nowhere")
+            f"or a #anchor: {shown}{more}. A card is also read outside this repository, where such a path leads nowhere")
 
 
 def paid_cards():
@@ -301,61 +280,6 @@ def show(folder):
         print(f"{rel:<52} {human(os.path.getsize(path)):>10}  {sha256_of(path)}")
 
 
-def check_metadata(folder):
-    """Send the built README.md to Hugging Face's own metadata check (the one an upload runs) and stop on any error it
-    names. It once refused a gate field whose name held a '.', after the repository had been created. Uses the login
-    huggingface_hub finds; the token is sent only to huggingface.co and never shown."""
-    import json
-    import urllib.error
-    import urllib.request
-    from huggingface_hub import get_token
-    with open(os.path.join(folder, "README.md"), encoding="utf-8") as f:
-        readme = f.read()
-    headers = {"Content-Type": "application/json"}
-    token = get_token()
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    req = urllib.request.Request("https://huggingface.co/api/validate-yaml", method="POST", headers=headers,
-                                 data=json.dumps({"content": readme, "repoType": "model"}).encode("utf-8"))
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            answer = json.loads(r.read() or b"{}")
-    except urllib.error.HTTPError as exc:
-        answer = json.loads(exc.read() or b"{}")
-    errors = [e.get("message", str(e)) for e in answer.get("errors", [])]
-    if errors:
-        die("Hugging Face refuses this README.md's metadata, so nothing was sent: " + "; ".join(errors), 1)
-    print("Hugging Face's metadata check: passed")
-
-
-def push(folder, repo_id, card, public, gate):
-    try:
-        from huggingface_hub import HfApi
-    except ImportError:
-        die("--push needs huggingface_hub (pip install huggingface_hub)")
-    if public:
-        die("--public is disabled: rAidiology model weights are proprietary and must remain private", 2)
-    api = HfApi()  # finds the login by itself; no token is read or shown here
-    try:
-        print(f"logged in as: {api.whoami().get('name', '(unknown)')}")
-        check_metadata(folder)  # Hugging Face's own check, before anything is created or sent
-        api.create_repo(repo_id=repo_id, repo_type="model", private=True, exist_ok=True)
-        info = api.repo_info(repo_id=repo_id, repo_type="model")
-        if not info.private:
-            die(f"{repo_id} exists and is public; make it private on the Hub, then run again (nothing was sent)", 1)
-        api.upload_folder(folder_path=folder, repo_id=repo_id, repo_type="model", commit_message=f"Release {card}")
-        print("uploaded the folder")
-        api.update_repo_settings(repo_id=repo_id, gated=gate, repo_type="model")
-        print("gated access is on (" + ("on request" if gate == "manual" else "automatic approval") + ")")
-        if gate == "manual":
-            print("note: auto-review timer disabled; repositories remain private and requests are not auto-approved")
-    except SystemExit:
-        raise
-    except Exception as exc:  # a network or permission error; show its kind and text, never anything that looks like a token
-        die(f"{type(exc).__name__}: {scrub(exc)}", 1)
-    print(f"done: https://huggingface.co/{repo_id} is private, gated " + ("on request" if gate == "manual" else "automatically"))
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("card", help="a card name: a file in release/cards/, with or without .md")
@@ -365,20 +289,15 @@ def main():
                     help="also take weight files matching this name pattern from the folders (can repeat), for example 'chest-*.pt'")
     ap.add_argument("--tensors-only", action="store_true",
                     help="leave the pickled fold networks (fold0.pt ...) behind; send only .onnx and .safetensors files and the config file")
-    ap.add_argument("--repo-id", help="the Hugging Face repository, as ORG/NAME (needed for --push)")
-    ap.add_argument("--push", action="store_true", help="upload; without it this is a dry run")
-    ap.add_argument("--public", action="store_true", help="refused: the repositories stay private")
+    ap.add_argument("--repo-id", help="the Hugging Face repository, as ORG/NAME (only its name is checked)")
+    ap.add_argument("--push", action="store_true", help="refused: the models are never uploaded")
     ap.add_argument("--out", help="build the folder here (must be new or empty) and keep it; default is a temporary folder")
     a = ap.parse_args()
 
-    if a.public:
-        die("--public is disabled: rAidiology model weights are proprietary and must remain private", 2)
+    if a.push:
+        die("--push is refused: rAidiology's models are never put on Hugging Face or anywhere public (owner, 2026-12-25)")
     if a.repo_id and not REPO_ID.fullmatch(a.repo_id):
         die("--repo-id must look like ORG/NAME")
-    if a.push and not a.repo_id:
-        die("--push needs --repo-id ORG/NAME")
-    if a.push and not a.weights_dir:
-        die("--push needs at least one folder after --weights-dir")
     if a.include and not a.weights_dir:
         die("--include only makes sense with --weights-dir")
 
@@ -405,10 +324,7 @@ def main():
         else:
             print(f"left behind: {left_behind} other file(s) in the weights folders (logs, scores, scratch networks, anything not named above)")
         show(out)
-        if a.push:
-            push(out, a.repo_id, card, a.public, gate)
-        else:
-            print("\nDry run: nothing was uploaded. Read the list above, then repeat the command with --push.")
+        print("\nBuilt on this computer only. Nothing was uploaded.")
     finally:
         if temp:
             shutil.rmtree(temp, ignore_errors=True)

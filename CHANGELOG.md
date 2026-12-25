@@ -15,6 +15,8 @@
 - **Two test scores measured again.** Without the 901 chest pictures that were in the pre-training pool the
   chest score is 0.8187 (0.8175 with them). Without the 33 copied FracAtlas pictures the fracture score is
   0.915 (0.918 with them).
+- **The models are not published anywhere.** They are not on Hugging Face or any other public site, and the
+  tool that could upload them no longer can. Access is by subscription only.
 - **The sample scan names what you point at.** "Try a sample scan" opens a real CT with every organ,
   bone and blood vessel outlined; pointing at an outline, or tapping it on a phone, names it in plain
   words beside the point ("liver: the large organ that cleans the blood and makes bile"). The outlines

@@ -83,53 +83,16 @@ def test_paid_repo_must_be_named_for_the_reviewer():
     assert r.returncode == 0, r.stderr
 
 
-def test_push_gets_the_cards_gate(tmp_path, monkeypatch):
-    """The upload step itself receives the gate Schedule A gives the card (a missed argument once stopped a release)."""
-    mod = load(PUBLISH, "publish")
-    folder = tmp_path / "v9"
-    folder.mkdir()
-    (folder / "fold0.pt").write_bytes(b"not a real network")
-    calls = []
-    monkeypatch.setattr(mod, "push", lambda *args: calls.append(args))
-    for card, gate in (("disc-grader", "manual"), ("chest-xray", "manual")):
-        monkeypatch.setattr(sys, "argv", ["publish.py", card, "--weights-dir", str(folder),
-                                          "--repo-id", f"LunarWerx/rAidiology-{card}", "--push"])
-        mod.main()
-        assert calls[-1][1:] == (f"LunarWerx/rAidiology-{card}", card, False, gate), calls[-1]
-
-
-def test_push_refuses_a_public_repository(tmp_path, monkeypatch):
-    """A public repository is refused before anything is sent, gated or not; a private one is uploaded to."""
-    mod = load(PUBLISH, "publish")
-    sent = []
-
-    class Api:
-        def __init__(self, private):
-            self.private = private
-
-        def whoami(self):
-            return {"name": "stub"}
-
-        def create_repo(self, **_):
-            pass
-
-        def repo_info(self, **_):
-            return types.SimpleNamespace(private=self.private, gated="manual")
-
-        def upload_folder(self, **_):
-            sent.append(self.private)
-
-        def update_repo_settings(self, **_):
-            pass
-
-    monkeypatch.setattr(mod, "check_metadata", lambda folder: None)
-    for private in (False, True):
-        monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(HfApi=lambda p=private: Api(p)))
-        try:
-            mod.push(str(tmp_path), "LunarWerx/rAidiology-x", "x", False, "manual")
-        except SystemExit as exc:
-            assert not private and exc.code == 1
-    assert sent == [True]
+def test_models_are_never_uploaded():
+    """Owner, 2026-12-25: the models never go on Hugging Face again. --push is refused, and no tool can send one."""
+    r = run_publish("disc-grader", "--repo-id", "LunarWerx/rAidiology-disc-grader", "--push")
+    assert r.returncode == 2 and "never put on Hugging Face" in r.stderr, r.stderr
+    sends = re.compile(r"upload_folder|upload_file\([^)]*repo_id|upload_large_folder|create_repo|create_commit|push_to_hub|hf upload")
+    files = subprocess.run(["git", "ls-files", "*.py", "*.sh", "*.ps1", "*.mjs"], capture_output=True, text=True, cwd=ROOT)
+    here = Path(__file__).name
+    found = [f for f in files.stdout.split() if Path(f).name != here
+             and sends.search((ROOT / f).read_text(encoding="utf-8", errors="replace"))]
+    assert files.returncode == 0 and files.stdout and not found, found
 
 
 def test_gate_field_names_pass_hugging_faces_key_rule():
