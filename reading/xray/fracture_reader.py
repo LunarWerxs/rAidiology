@@ -4,7 +4,8 @@
 
 Prints the pair's score from 0 to 1 (the average of the ten fold networks), the yes or no at that profile's
 cut-off, and the research-model line. Weights: --weights DIR (holding v140/ and v141/), else
-models/xray-fracture-detector/ inside the project, else ../Models/xray-fracture-detector-v140 and -v141 beside it.
+models/fracture-detector/ or models/xray-fracture-detector/ inside the project, else ../Models/ beside it
+(core/weights.py has the folder names it takes).
 The pictures are prepared by modalities/xray/eval/prepare.py, the code the scores were measured with. Without --onnx
 the .safetensors files are used and PyTorch is needed; with --onnx the .onnx files are used and PyTorch is not.
 """
@@ -19,8 +20,9 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path[:0] = [os.path.join(ROOT, "modalities", "xray", "eval"), ROOT]
+from core import weights  # noqa: E402
 
-VERSIONS = (140, 141)
+VERSIONS = weights.PAIR
 FOLDS = 5
 # profile -> (the collection the networks know it as, the pair's cut-off fitted on development data, as the card says)
 PROFILES = {"wrist": ("grazpedwri", 0.5208339011424208), "other": ("fracatlas", 0.126139112968734)}
@@ -33,23 +35,19 @@ def say_and_exit(message):
 
 
 def weight_folders(given):
-    """The two version folders, from --weights, the project's models/ folder, or the folder beside the project."""
-    homes = []
+    """The two version folders: from --weights, else wherever core/weights.py finds them."""
     if given:
-        homes.append([os.path.join(given, "v%d" % v) for v in VERSIONS])
-        homes.append([os.path.join(given, "xray-fracture-detector-v%d" % v) for v in VERSIONS])
+        homes = [[os.path.join(given, name % v) for v in VERSIONS] for name in ("v%d", "xray-fracture-detector-v%d")]
     else:
-        inside = os.path.join(ROOT, "models", "xray-fracture-detector")
-        beside = os.path.join(os.path.dirname(ROOT), "Models")
-        homes.append([os.path.join(inside, "v%d" % v) for v in VERSIONS])
-        homes.append([os.path.join(beside, "xray-fracture-detector-v%d" % v) for v in VERSIONS])
+        homes = [[weights.find("fracture-detector", v, weights.whole) for v in VERSIONS]]
     for home in homes:
-        if all(os.path.isdir(d) for d in home):
+        if all(d and os.path.isdir(d) for d in home):
             return home
-    where = given or ("models/xray-fracture-detector/ (with v140/ and v141/ inside) "
+    where = given or ("models/fracture-detector/ (with v140/ and v141/ inside) "
                       "or ../Models/xray-fracture-detector-v140 and -v141")
     say_and_exit("The model files were not found in %s. Put the v140 and v141 folders of the rAidiology "
-                 "fracture detector there, or point --weights at the folder that holds them." % where)
+                 "fracture detector there, or point --weights at the folder that holds them. The two use the same "
+                 "file names, so each goes in its own folder: v140/ and v141/." % where)
 
 
 def load_meta(folder):

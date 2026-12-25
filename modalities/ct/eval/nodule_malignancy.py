@@ -87,14 +87,17 @@ diameter_mm, label, p, fold, then logit), meta.json; it prints the out-of-fold A
 `lungx` scores <WORK>/eval/lung/lungx/nodules.csv (written by lungx.py; columns set, scan, nodule, patient,
 seriesuid, coordX, coordY, coordZ, label, diagnosis, centre_hu; label 1 = malignant) with the mean of the fold
 models' logits and prints the AUROC with a bootstrap interval beside the paper's bar. The test set is opened
-ONCE: `--set test` refuses without --open-test and refuses when <out>/lungx_test_opened.json exists; when it
-runs it writes that file (time, version) first, adds the AUROC to it as soon as it is known, and only then
+ONCE, for all versions together: `--set test` refuses without --open-test, without all five fold models, and when
+<WORK>/eval/lung/lungx/lungx_test_opened.json (or an older version folder's) exists or the ledger holds a test run. It
+writes that file (time, version) before it reads the test, adds the AUROC to it as soon as it is known, and only then
 writes the scores. The calibration set can be scored any time.
 """
 import argparse
+import glob
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -681,43 +684,63 @@ def train(a):
 
 # ---- lungx ---------------------------------------------------------------------------------------
 
+def lungx_test_opening(lock):
+    """Where the test set's one opening is already recorded, else None: the set's own lock, a version folder's lock (where
+    the lock was kept before, so each version could open it again), or a ledger run that scored the test."""
+    versions = glob.glob(os.path.join(os.path.dirname(out_root(0)), "malignancy-v*", "lungx_test_opened.json"))
+    for f in [lock] + sorted(versions):
+        if os.path.exists(f):
+            return f
+    for r in ledger.records("nodule"):
+        if re.fullmatch(r"nodule malignancy v\d+ on LUNGx test", r["name"]):
+            return "the ledger's run '%s' of %s" % (r["name"], r["at"])
+    return None
+
+
 def lungx(a):
     which = a.set
     out = out_root(a.version)
-    opened = os.path.join(out, "lungx_test_opened.json")
+    opened = os.path.join(LUNGX_DIR, "lungx_test_opened.json")     # one for the whole set, whatever the version
     if which == "test":
         if not a.open_test:
             raise SystemExit("the LUNGx test set is opened once: add --open-test to open it")
-        if os.path.exists(opened):
-            raise SystemExit("the LUNGx test set was already opened for this version: " + opened)
+        before = lungx_test_opening(opened)
+        if before:
+            raise SystemExit("the LUNGx test set was already opened: " + before)
     ckpts = sorted(f for f in os.listdir(out) if f.startswith("fold") and f.endswith(".pt")
                    and not f.endswith(".partial.pt")) if os.path.isdir(out) else []
     if not ckpts:
         raise SystemExit("no fold models in " + out)
+    if which == "test" and ckpts != ["fold%d.pt" % k for k in range(N_FOLDS)]:
+        raise SystemExit("the LUNGx test set is opened only with all five fold models (fold0.pt to fold4.pt); %s "
+                         "holds %s" % (out, ", ".join(ckpts)))
     nodules_csv = os.path.join(LUNGX_DIR, "nodules.csv")
     if not os.path.exists(nodules_csv):
         raise SystemExit("no " + nodules_csv + " (lungx.py writes it)")
-    df = pd.read_csv(nodules_csv)
-    df = df[df["set"].astype(str) == which].reset_index(drop=True)
-    if df.empty:
+    if not (pd.read_csv(nodules_csv, usecols=["set"])["set"].astype(str) == which).any():     # no label is read here
         raise SystemExit("no %s nodules in %s" % (which, nodules_csv))
     card.require_card(nf.DEV, torch)
     limit_malignancy_card(SCORING_GB)
-    boxes = {u: lungx_box(u) for u in df.seriesuid.unique()}
     nets = []
     for f in ckpts:
         ck = torch.load(os.path.join(out, f), map_location=nf.DEV, weights_only=False)
         net = nf.build(ck["cfg"])
         net.load_state_dict(ck["state"])
         nets.append(net)
+    if which == "test":         # before the test is read: the set counts as opened from here
+        try:
+            with open(opened, "x", encoding="utf-8") as f:
+                json.dump({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "version": a.version, "auroc": None}, f, indent=1)
+        except FileExistsError:
+            raise SystemExit("the LUNGx test set was already opened: " + opened) from None
+    df = pd.read_csv(nodules_csv)
+    df = df[df["set"].astype(str) == which].reset_index(drop=True)
+    boxes = {u: lungx_box(u) for u in df.seriesuid.unique()}
     print("LUNGx %s: %d nodules (%d malignant, %d benign) from %d scans; mean of %d fold models' logits"
           % (which, len(df), int(df.label.sum()), int((df.label == 0).sum()), df.seriesuid.nunique(), len(nets)))
 
     with ledger.run("nodule", "nodule malignancy v%d on LUNGx %s" % (a.version, which)) as led:
         led.settings_from({"version": a.version, "set": which, "models": ckpts})
-        if which == "test":
-            with open(opened, "w", encoding="utf-8") as f:       # first: the set counts as opened from here
-                json.dump({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "version": a.version, "auroc": None}, f, indent=1)
         per_model = np.stack([logits_of(net, boxes, df, SCORING_BATCH) for net in nets])
         if nf.DEV.type == "cuda":
             print("scoring's peak card: %.2f GB allocated, %.2f GB reserved (lease %.1f GB)"
@@ -845,6 +868,70 @@ def _selftest_resume():
     print("resume selftest ok")
 
 
+def _selftest_lungx_once():
+    """The LUNGx test set opens once for all versions, and only for five folds. Made-up nodules in a temporary folder,
+    stand-ins for the scans and the nets: no real test data is named or read."""
+    import contextlib
+    import io
+    import shutil
+    import tempfile
+
+    tmp = tempfile.mkdtemp(prefix="lungx-once-")
+    data = os.path.join(tmp, "lungx")
+    os.makedirs(data)
+    pd.DataFrame({"set": ["test"] * 4 + ["calibration"] * 2, "seriesuid": list("abcdef"), "patient": list("abcdef"),
+                  "label": [0, 1, 0, 1, 0, 1]}).to_csv(os.path.join(data, "nodules.csv"), index=False)
+
+    def folds(version, n):
+        d = os.path.join(tmp, "malignancy-v%d" % version)
+        os.makedirs(d, exist_ok=True)
+        for k in range(n):
+            torch.save({"cfg": {}, "state": {}}, os.path.join(d, "fold%d.pt" % k))
+
+    stand = {"LUNGX_DIR": data, "out_root": lambda version: os.path.join(tmp, "malignancy-v%d" % version),
+             "lungx_box": lambda uid: None, "logits_of": lambda net, boxes, frame, batch=64: np.arange(len(frame), dtype=float),
+             "limit_malignancy_card": lambda gb=None: None}
+    was = {k: globals()[k] for k in stand}
+    saved = (nf.build, card.require_card, ledger.DIR, ledger.OPEN, ledger.MACHINE_READER, ledger.READERS,
+             os.environ.get("RAIDIOLOGY_LEDGER_SAMPLE_S"))
+    globals().update(stand)
+    nf.build, card.require_card = (lambda cfg: torch.nn.Identity()), (lambda *args: None)
+    ledger.DIR, ledger.OPEN = os.path.join(tmp, "ledger"), os.path.join(tmp, "ledger", ".open")
+    ledger.MACHINE_READER, ledger.READERS = (lambda: {}), {}
+    os.environ["RAIDIOLOGY_LEDGER_SAMPLE_S"] = "0"
+
+    def refused(version, which="test"):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                lungx(argparse.Namespace(version=version, set=which, open_test=True))
+        except SystemExit as e:
+            return str(e)
+        return ""
+
+    lock = os.path.join(data, "lungx_test_opened.json")
+    try:
+        folds(4, 1)
+        assert "five fold models" in refused(4) and not os.path.exists(lock), "one fold must not open the test"
+        assert not refused(4, "calibration"), "the calibration set is scored with any folds"
+        folds(5, 5)
+        folds(6, 5)
+        assert not refused(5) and os.path.exists(lock)
+        assert "already opened" in refused(6), "one opening for the whole test set"
+        os.remove(lock)
+        assert "already opened" in refused(6), "the ledger holds the opening when the lock file is gone"
+        shutil.rmtree(ledger.DIR)
+        with open(os.path.join(tmp, "malignancy-v5", "lungx_test_opened.json"), "w") as f:
+            f.write("{}")
+        assert "already opened" in refused(6), "a version's lock from before still counts"
+    finally:
+        globals().update(was)
+        nf.build, card.require_card, ledger.DIR, ledger.OPEN, ledger.MACHINE_READER, ledger.READERS = saved[:6]
+        os.environ.pop("RAIDIOLOGY_LEDGER_SAMPLE_S", None)
+        if saved[6] is not None:
+            os.environ["RAIDIOLOGY_LEDGER_SAMPLE_S"] = saved[6]
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest():
     """No data, no card: size_balanced_lists and the fingerprint on a synthetic table where size predicts the label."""
     rng = np.random.default_rng(0)
@@ -906,6 +993,7 @@ def selftest():
     assert infob["balance"] is not None and set(pb) | set(nb) <= ok
     assert "agreed_first" in agreed_line(infob, 100)
     _selftest_resume()
+    _selftest_lungx_once()
     print("selftest ok")
     return 0
 

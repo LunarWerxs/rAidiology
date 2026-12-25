@@ -36,9 +36,8 @@ or out of Schedule A and this script follows. If the licence is missing or its S
 built.
 
 --push creates the repository as PRIVATE if it does not exist, uploads the folder, then turns on gated access
-(automatic for a free model, on request for a paid one, as above). The repository stays private until you
-add --public, which makes it public after the gate is on. A repository that already exists, is public and is not
-gated is refused, so a file is never exposed without the form.
+(automatic for a free model, on request for a paid one, as above). The repository stays private:
+the weights are sold by subscription, so --public is refused, and so is a repository that is already public (gated or not).
 
 Login: this script never asks for, reads, prints or logs a token. huggingface_hub uses the login you made
 yourself (run `hf auth login`, or set HF_TOKEN in your own shell). Standard library plus huggingface_hub; the
@@ -334,28 +333,27 @@ def push(folder, repo_id, card, public, gate):
         from huggingface_hub import HfApi
     except ImportError:
         die("--push needs huggingface_hub (pip install huggingface_hub)")
+    if public:
+        die("--public is disabled: rAidiology model weights are proprietary and must remain private", 2)
     api = HfApi()  # finds the login by itself; no token is read or shown here
     try:
         print(f"logged in as: {api.whoami().get('name', '(unknown)')}")
         check_metadata(folder)  # Hugging Face's own check, before anything is created or sent
         api.create_repo(repo_id=repo_id, repo_type="model", private=True, exist_ok=True)
         info = api.repo_info(repo_id=repo_id, repo_type="model")
-        if not info.private and not info.gated:
-            die(f"{repo_id} exists, is public and is not gated; make it private (or gate it) on the Hub, then run again", 1)
+        if not info.private:
+            die(f"{repo_id} exists and is public; make it private on the Hub, then run again (nothing was sent)", 1)
         api.upload_folder(folder_path=folder, repo_id=repo_id, repo_type="model", commit_message=f"Release {card}")
         print("uploaded the folder")
         api.update_repo_settings(repo_id=repo_id, gated=gate, repo_type="model")
         print("gated access is on (" + ("on request" if gate == "manual" else "automatic approval") + ")")
-        if public:
-            die("--public is disabled: rAidiology model weights are proprietary and must remain private", 2)
         if gate == "manual":
             print("note: auto-review timer disabled; repositories remain private and requests are not auto-approved")
     except SystemExit:
         raise
     except Exception as exc:  # a network or permission error; show its kind and text, never anything that looks like a token
         die(f"{type(exc).__name__}: {scrub(exc)}", 1)
-    state = "public" if public else "private (add --public when you are ready)"
-    print(f"done: https://huggingface.co/{repo_id} is {state}, gated " + ("on request" if gate == "manual" else "automatically"))
+    print(f"done: https://huggingface.co/{repo_id} is private, gated " + ("on request" if gate == "manual" else "automatically"))
 
 
 def main():
@@ -369,7 +367,7 @@ def main():
                     help="leave the pickled fold networks (fold0.pt ...) behind; send only .onnx and .safetensors files and the config file")
     ap.add_argument("--repo-id", help="the Hugging Face repository, as ORG/NAME (needed for --push)")
     ap.add_argument("--push", action="store_true", help="upload; without it this is a dry run")
-    ap.add_argument("--public", action="store_true", help="with --push: make the gated repository public afterwards")
+    ap.add_argument("--public", action="store_true", help="refused: the repositories stay private")
     ap.add_argument("--out", help="build the folder here (must be new or empty) and keep it; default is a temporary folder")
     a = ap.parse_args()
 

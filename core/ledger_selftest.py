@@ -14,14 +14,19 @@
 - an epoch points each metric at its number and times the epoch;
 - a run that raised records its exception with secrets taken out; a clean SystemExit(0) is not a failure;
 - a long curve is thinned at write, keeping its first and last point, and says so;
+- six processes appending at once lose no row, a damaged line is reported and skipped, never rewritten,
+  and a held file is waited for only so long, with the run left for the next sweep;
 - the invocation keeps only allowlisted variables and redacts argument tokens; the SQLite mirror holds the
   failures and the invocation, and the failures and telemetry commands read them back.
 
 The real ledger is never touched: everything goes into a temporary folder that is removed after.
 """
 import contextlib
+import io
+import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -362,6 +367,92 @@ def mirror_survives_a_rebuild_cut_short():
     assert os.path.dirname(where) == ledger.DIR, where
 
 
+WRITER = r"""
+import os, sys, time
+sys.path.insert(0, %r)
+from core import ledger
+while not os.path.exists(sys.argv[2]):
+    time.sleep(0.01)
+for i in range(150):
+    ledger.write("many", sys.argv[1], 1.0, {"rows": (i, "count")}, "x" * 400, commit="x", dirty=0)
+"""
+
+
+def many_writers_lose_nothing():
+    folder = os.path.join(ledger.DIR, "many-writers")
+    go = os.path.join(ledger.DIR, "go")
+    env = dict(os.environ, RAIDIOLOGY_LEDGER=folder)
+    writers = [subprocess.Popen([sys.executable, "-c", WRITER % ROOT, str(n), go], env=env,
+                                stdout=subprocess.DEVNULL, creationflags=QUIET) for n in range(6)]
+    try:
+        time.sleep(1.0)                     # all six are up before any of them writes
+        open(go, "w").close()
+        assert [w.wait(60) for w in writers] == [0] * 6
+    finally:
+        for w in writers:
+            w.kill()
+    with open(os.path.join(folder, "many.jsonl"), encoding="utf-8") as f:
+        lines = [line for line in f if line.strip()]
+    kept = {(r["name"], r["numbers"]["rows"]["value"]) for r in map(json.loads, lines)}
+    assert len(lines) == len(kept) == 900, (len(lines), len(kept))
+
+
+def damaged_lines_are_reported_and_skipped():
+    path = os.path.join(ledger.DIR, "torn.jsonl")
+    ledger.write("torn", "before", 1.0, commit="x", dirty=0)
+    with open(path, "ab") as f:
+        f.write(b'[1]\n{"at": "2026-01-01T00:00:00", "ki')           # a writer killed halfway: no line end
+    ledger.write("torn", "after", 1.0, commit="x", dirty=0)
+    with open(path, "rb") as f:
+        held = f.read()
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said):
+        names = [r["name"] for r in ledger.records("torn")]
+    assert sorted(names) == ["after", "before"], names
+    assert "torn.jsonl line 2" in said.getvalue() and "torn.jsonl line 3" in said.getvalue(), said.getvalue()
+    with open(path, "rb") as f:
+        assert f.read() == held, "a reader never rewrites the ledger"
+    os.remove(path)
+
+
+def a_held_lock_is_waited_for_only_so_long():
+    path = os.path.join(ledger.DIR, "held.jsonl")
+    saved = ledger.LOCK_WAIT_S
+    ledger.LOCK_WAIT_S = 0.3
+    try:
+        with ledger._locked(path):
+            try:
+                ledger.write("held", "second", 1.0, commit="x", dirty=0)
+                raise AssertionError("a write went past a held lock")
+            except TimeoutError as e:
+                assert "held.jsonl" in str(e), e
+    finally:
+        ledger.LOCK_WAIT_S = saved
+    ledger.write("held", "third", 1.0, commit="x", dirty=0)
+    assert [r["name"] for r in ledger.records("held")] == ["third"]
+    os.remove(path)
+
+
+def a_sweep_that_cannot_write_keeps_the_run():
+    os.makedirs(ledger.OPEN, exist_ok=True)
+    marker = os.path.join(ledger.OPEN, "0-1.json")
+    with open(marker, "w", encoding="utf-8") as f:
+        json.dump({"kind": "swept", "name": "n", "host": socket.gethostname(), "pid": 2 ** 30, "born": 1,
+                   "t0": 1.0, "beat": 2.0, "commit": "x", "dirty": 0}, f)
+    saved = ledger.write
+
+    def cannot(*args, **kwargs):
+        raise TimeoutError("locked")
+    ledger.write = cannot
+    try:
+        assert ledger.sweep() == []
+    finally:
+        ledger.write = saved
+    assert os.path.exists(marker), "the run is left for the next sweep"
+    assert len(ledger.sweep()) == 1
+    os.remove(os.path.join(ledger.DIR, "swept.jsonl"))
+
+
 def _printed(call):
     import contextlib
     import io
@@ -385,7 +476,9 @@ def main():
                       failure_is_recorded_redacted_and_clean_exits_are_not,
                       invocation_keeps_allowlisted_settings_and_redacts, long_curves_are_thinned_and_say_so,
                       failures_and_telemetry_are_read_back, mirror_holds_failures_and_invocation,
-                      mirror_survives_a_rebuild_cut_short):
+                      mirror_survives_a_rebuild_cut_short, many_writers_lose_nothing,
+                      damaged_lines_are_reported_and_skipped, a_held_lock_is_waited_for_only_so_long,
+                      a_sweep_that_cannot_write_keeps_the_run):
             check()
             print("ok  %s" % check.__name__.replace("_", " "), flush=True)
     finally:

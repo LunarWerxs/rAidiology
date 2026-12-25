@@ -69,8 +69,11 @@ export async function parse(bytes) {
       ? `That outline file is version ${doc.raidiology_findings}, and this viewer reads version ${VERSION} files.`
       : 'That isn\'t a rAidiology outline file. Choose the one ending in .raidiology.json.gz.');
   }
-  if (!doc.scan || !doc.outlines || !Array.isArray(doc.outlines.slices)) {
-    throw new Error('That file has no anatomy outlines, so there\'s nothing to show.');
+  const hasOutlines = doc.outlines && Array.isArray(doc.outlines.slices);
+  const hasFindings = Array.isArray(doc.findings) && doc.findings.length > 0;
+  const hasMeasures = Array.isArray(doc.measures) && doc.measures.length > 0;
+  if (!doc.scan || (!hasOutlines && !hasFindings && !hasMeasures)) {
+    throw new Error('That file has no anatomy outlines, findings, or measurements, so there\'s nothing to show.');
   }
   return doc;
 }
@@ -90,17 +93,24 @@ export async function attach(doc, series) {
     if (fp && fp === want) hit = i;
   }
   if (hit < 0) {
-    return { seriesIndex: -1, outlines: new Map(), measures: new Map() };
+    return { seriesIndex: -1, outlines: new Map(), measures: new Map(), heatmaps: new Map(), unmatched: 0 };
   }
   const slices = series[hit].slices;
   const prints = await Promise.all(slices.map((s) => fingerprint(s.info.sopUid)));
   const place = (item) => {
-    if (item.image_fingerprint) return prints.indexOf(item.image_fingerprint);
-    return Number.isInteger(item.image_index) && item.image_index < slices.length ? item.image_index : -1;
+    const named = item.image_fingerprint;
+    if (named) {
+      const at = prints.indexOf(named);
+      if (at < 0 || slices[at].frame === undefined) return at;
+      // The frames of one file share its identifier, so the position has to say which of them it is.
+      return prints[item.image_index] === named ? item.image_index : -1;
+    }
+    return Number.isInteger(item.image_index) && item.image_index >= 0 && item.image_index < slices.length ? item.image_index : -1;
   };
   // The reading's outlines, matched to images the same two ways.
   const outlines = new Map();
-  for (const row of doc.outlines.slices) {
+  const outlineSlices = doc.outlines && Array.isArray(doc.outlines.slices) ? doc.outlines.slices : [];
+  for (const row of outlineSlices) {
     const at = place(row);
     if (at >= 0 && Array.isArray(row.paths)) outlines.set(at, row.paths);
   }
@@ -110,7 +120,19 @@ export async function attach(doc, series) {
     const at = place(row);
     if (at >= 0 && row.measure && Array.isArray(row.measure.lines)) measures.set(at, row.measure);
   }
-  return { seriesIndex: hit, outlines, measures };
+  // Findings heatmaps (X-ray / chest X-ray / mammo CAM grids), matched to images the same two ways.
+  const heatmaps = new Map();
+  let unmatched = 0;
+  for (const row of Array.isArray(doc.findings) ? doc.findings : []) {
+    // A finding that names no picture can only mean the one picture there is.
+    const unnamed = !row.image_fingerprint && (row.image_index === undefined || row.image_index === null);
+    const at = unnamed && slices.length === 1 ? 0 : place(row);
+    // One that names a picture that is not open is left out, never put on another one.
+    if (at < 0) { unmatched += 1; continue; }
+    if (!heatmaps.has(at)) heatmaps.set(at, []);
+    heatmaps.get(at).push(row);
+  }
+  return { seriesIndex: hit, outlines, measures, heatmaps, unmatched };
 }
 
 /** One outline as core/findings.py's encode_path wrote it: base64 of zigzag varints, each the step

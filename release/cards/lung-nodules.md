@@ -116,4 +116,4 @@ They read scans laid out as LUNA16 and LIDC-IDRI are laid out. They need LUNA16'
 7. Re-scorer: `python tools/lung_stack.py run --candidates <filtered list> --out <file> --v2 A.csv --v3 B.csv`
 8. Cancer or not: `python modalities/ct/eval/nodule_malignancy.py lungx --version 5 --set calibration` scores the nodules in a table that `modalities/ct/eval/lungx.py` writes (a scan, a centre in millimetres and a label for each), using the average of the five copies' scores.
 
-The soft rule that follows step 7 is not in this repository yet, so the last step of the 88.0 system cannot be rerun from here. No time or cost per scan has been measured for this chain.
+The soft rule that follows step 7 is `python modalities/ct/eval/list_soft.py run --candidates <file from step 7> --out <file>`. It lowers a place's score by its distance to the nearest stronger place, and needs LUNA16's answer key to choose its width for each fold. No time or cost per scan has been measured for this chain.

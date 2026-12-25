@@ -140,7 +140,7 @@ def run_all():
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--all":
         sys.exit(run_all())
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]):      # a word such as selftest is not a trainer
         print(__doc__)
         sys.exit(2)
     sys.exit(probe_one(sys.argv[1], sys.argv[2:]))

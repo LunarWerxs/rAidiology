@@ -16,10 +16,17 @@ at this server, say "have a look at the CD from the hospital", and it does.
 }
 ```
 
-The Python it runs needs `pip install onnxruntime numpy pandas pillow pydicom`; reading an X-ray
-needs no torch and no graphics card. Reading a CT also needs `pip install torch nibabel psutil
-SimpleITK` (a processor-only torch is enough) and the CT weights in `Models/ct-segmenter-v1/` beside
-the repository. Check it without a client:
+The Python it runs needs the packages for what you want it to do:
+
+| to | install |
+|---|---|
+| read an X-ray (no torch, no graphics card) | `pip install -r mcp/requirements.txt` |
+| also read a CT (a processor-only torch is enough) | `pip install -r mcp/requirements-ct.txt` |
+| also save a CT's outlines as a findings file | `pip install -r mcp/requirements-ct-outlines.txt` |
+| build 3D models from a label volume | `pip install -r mcp/requirements-3d.txt` |
+
+The model weights are licensed and do not come with the code. They go in `Models/` beside the
+repository (`Models/xray-fracture-detector-v1/`, `Models/ct-segmenter-v1/`). Check it without a client:
 `python mcp/server.py --selftest <a folder or ZIP of DICOM files>`.
 
 ## The rule this server is built around
@@ -42,18 +49,21 @@ model was right, what it misses, who it is not for, and that rAidiology is not a
 |---|---|
 | `about` | what rAidiology is, what has been measured, how to use the rest |
 | `find_scans` | the scan series in a folder or ZIP from a hospital CD: modality, description, how many images, matrix size. It never reads the name, patient number or date of birth |
-| `read_xray` | the measured fracture detector on a radiograph, with its held-out accuracy and its limits |
+| `read_xray` | the measured fracture detector on a radiograph (CR, DX or RG, or an ordinary image file, whose type it cannot check), with its held-out accuracy and its limits |
 | `render_slice` | writes one image as a PNG for the AI to look at and describe |
 | `read_ct` | the measured CT segmenter: which organs, bones and large vessels it found, roughly how large each is, and each one's own Dice on the held-out test scans. Anatomy, not disease. About a minute a scan on a processor (45 to 53 s for a 91-slice scan here, in bf16 where the processor has it). With `findings`, it also saves a findings file the viewer draws as outlines over the person's own slices |
 | `write_findings` | saves the reading as a small file the person drops into rAidiology's own viewer, which then shows them their images with what was found marked on them |
 
 Spine MRI is not here yet: its segmentation step wants a graphics card, so it stays in the
-server-side pipeline for now.
+server-side pipeline for now. Chest X-ray, mammogram, spine X-ray and lung nodule reading are not
+available yet either: their tools are listed and say so.
 
 **CT runs in a child process** (`modalities/ct/eval/segmenter.py scan`, the code the scorecard
 measured): the CT code has modules named like the X-ray ones, and torch stays out of the server.
 A DICOM series becomes one volume through SimpleITK, slices ordered by where they are, not by
-their image numbers. `python tools/check_ct_series.py --read` writes a development scan as a
+their image numbers. Only one evenly spaced stack of 20 or more slices is read: a series with a gap or
+two passes is read as its largest even stack and the answer says what was left out, and a tilted
+series is refused. `python tools/check_ct_series.py --read` writes a development scan as a
 DICOM series (shuffled, image numbers reversed), and requires it to come back as the same voxels in
 the same place and to get the same answer as the NIfTI file the scorecard used; with the patient
 geometry or the slice order broken on purpose, it fails.

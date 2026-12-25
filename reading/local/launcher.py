@@ -17,9 +17,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SITE = os.path.join(ROOT, "site")
 UI = os.path.join(HERE, "ui")
-WEIGHTS = (".safetensors", ".onnx", ".pt")
 PORT = 8765
 NOWHERE = os.path.join(SITE, "\0nothing")  # a path that never exists, so the server answers 404
+
+sys.path.insert(0, ROOT)
+from core import weights  # noqa: E402  standard library only: where the model weights are
 
 
 def version():
@@ -35,11 +37,8 @@ def version():
 
 
 def installed(key):
-    d = os.path.join(ROOT, "models", key)
-    try:
-        return any(n.lower().endswith(WEIGHTS) for n in os.listdir(d))
-    except (OSError, ValueError):
-        return False
+    """True when the model's weights are on this computer, by the rule the readers themselves use."""
+    return weights.installed(key)
 
 
 def status():

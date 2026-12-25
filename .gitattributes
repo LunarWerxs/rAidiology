@@ -5,3 +5,6 @@ records/provenance/stamps/* binary
 
 # Scripts that run on rented Linux boxes keep LF on every checkout (a CRLF bash script fails there).
 tools/remote/**/*.sh text eol=lf
+
+# The page builders write LF and the offline list hashes these bytes, so every checkout holds the same ones.
+site/** text=auto eol=lf

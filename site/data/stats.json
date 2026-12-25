@@ -12,7 +12,7 @@
     {
       "value": "25,596",
       "label": "chest X-rays used for testing",
-      "detail": "NIH's official test list. None of these X-rays were used to train the model.",
+      "detail": "NIH's official test list. None of their labels were used in training. 901 of the pictures were also in the unlabelled pre-training set, by mistake; leaving them out does not lower the score.",
       "source": {
         "file": "release/cards/chest-xray.md",
         "line": 26
@@ -43,12 +43,13 @@
           "low": 0.811,
           "high": 0.8231,
           "held_out": true,
-          "set": "NIH's official test list: 25,596 pictures of 2,797 patients",
+          "set": "NIH's official test list: 25,596 pictures of 2,797 patients; 901 of them were also in pre-training, without labels (0.8187 without those 901)",
           "version": "v216",
           "source": {
             "file": "release/cards/chest-xray.md",
             "line": 32
-          }
+          },
+          "tile_note": "labels not used in training"
         },
         {
           "metric": "AUROC",
@@ -57,12 +58,13 @@
           "low": 0.7241,
           "high": 0.7477,
           "held_out": true,
-          "set": "NIH's official test list: 25,596 pictures",
+          "set": "NIH's official test list: 25,596 pictures; 901 of them were also in pre-training, without labels",
           "version": "v216",
           "source": {
             "file": "release/cards/chest-xray.md",
             "line": 35
-          }
+          },
+          "tile_note": "labels not used in training"
         }
       ],
       "breakdowns": [
@@ -71,7 +73,7 @@
           "title": "Agreement with ChestX-ray14's labels, per label type",
           "metric": "AUROC",
           "held_out": true,
-          "set": "NIH's official test list, 25,596 pictures",
+          "set": "NIH's official test list, 25,596 pictures; 901 of them were also in pre-training, without labels",
           "rows": [
             {
               "label": "Atelectasis",
@@ -591,7 +593,7 @@
           "text": "Herniation is the weak spot: for the dataset's herniation label per patient, the three versions together catch 51% (37% to 65%) of patients with one while clearing 75% of patients without one.",
           "source": {
             "file": "release/cards/disc-grader.md",
-            "line": 99
+            "line": 36
           }
         },
         {
@@ -660,7 +662,7 @@
           "low": 0.888,
           "high": 0.945,
           "held_out": true,
-          "set": "FracAtlas held-out test: 798 pictures",
+          "set": "FracAtlas held-out test: 798 pictures; 33 of them have a copy among the training pictures (0.915 without those 33)",
           "version": "v140 + v141",
           "source": {
             "file": "release/cards/fracture-detector.md",
@@ -688,7 +690,7 @@
           "title": "Agreement with FracAtlas's fracture labels, by body part",
           "metric": "AUROC",
           "held_out": true,
-          "set": "FracAtlas held-out test (hand not given with an interval in the card)",
+          "set": "FracAtlas held-out test, 798 pictures; 33 of them have a copy among the training pictures (hand not given with an interval in the card)",
           "rows": [
             {
               "label": "Leg",
@@ -882,20 +884,6 @@
       "headline": [
         {
           "metric": "AUROC",
-          "label": "Agreement with CMMD's benign/malignant labels, per picture (bilateral two-view)",
-          "value": 0.7975,
-          "low": 0.7754,
-          "high": 0.8174,
-          "held_out": false,
-          "set": "CMMD: 3,744 pictures of 1,775 patients, five folds split by patient",
-          "version": "v212 (bilateral two-view)",
-          "source": {
-            "file": "release/cards/mammography.md",
-            "line": 37
-          }
-        },
-        {
-          "metric": "AUROC",
           "label": "Agreement with CMMD's benign/malignant labels, per breast",
           "value": 0.8147,
           "low": 0.7945,
@@ -905,7 +893,21 @@
           "version": "v29, v30, v34, v35 and v38 read together",
           "source": {
             "file": "release/cards/mammography.md",
-            "line": 38
+            "line": 39
+          }
+        },
+        {
+          "metric": "AUROC",
+          "label": "Agreement with CMMD's benign/malignant labels, per breast (bilateral two-view model)",
+          "value": 0.7975,
+          "low": 0.7754,
+          "high": 0.8174,
+          "held_out": false,
+          "set": "CMMD: 1,872 breasts of 1,775 patients, five folds split by patient",
+          "version": "v212 (bilateral two-view)",
+          "source": {
+            "file": "release/cards/mammography.md",
+            "line": 37
           }
         },
         {
@@ -919,7 +921,7 @@
           "version": "separate mass model, v3",
           "source": {
             "file": "release/cards/mammography.md",
-            "line": 41
+            "line": 42
           }
         }
       ],
@@ -929,21 +931,21 @@
           "text": "Masses are the weak spot: they score 0.7371 against 0.8424 for calcifications, and masses are 2,298 of the 3,744 pictures.",
           "source": {
             "file": "release/cards/mammography.md",
-            "line": 103
+            "line": 104
           }
         },
         {
           "text": "Where no lesion outline exists the score is close to a coin toss: version 38 scores 0.5726 on those 1,002 pictures.",
           "source": {
             "file": "release/cards/mammography.md",
-            "line": 104
+            "line": 105
           }
         },
         {
           "text": "Every CMMD number comes from CMMD itself. There is no held-out test and no second hospital, so the figure may be a little high for new pictures.",
           "source": {
             "file": "release/cards/mammography.md",
-            "line": 101
+            "line": 102
           }
         }
       ],
@@ -1087,7 +1089,7 @@
           "text": "On the second set it places 64.3% of corners within 5 pixels; the pictures of the Burapha patients score 71.6% and those of the Honduran patients score 18.3%.",
           "source": {
             "file": "release/cards/spine-xray-corners.md",
-            "line": 62
+            "line": 55
           }
         },
         {

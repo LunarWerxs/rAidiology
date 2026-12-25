@@ -34,12 +34,12 @@ Each row is the headline result of one research model, with its 95% interval and
 <!-- results:start -->
 | Model | Scan | Measure | Result | Test set | Held-out or development |
 |---|---|---|---|---|---|
-| Chest X-ray research model | X-ray | AUROC: Agreement with ChestX-ray14's labels, mean over its 14 label types | 0.8175 (95% interval 0.811 to 0.8231) | NIH's official test list: 25,596 pictures of 2,797 patients | held-out |
+| Chest X-ray research model | X-ray | AUROC: Agreement with ChestX-ray14's labels, mean over its 14 label types | 0.8175 (95% interval 0.811 to 0.8231) | NIH's official test list: 25,596 pictures of 2,797 patients; 901 of them were also in pre-training, without labels (0.8187 without those 901) | held-out |
 | CT organ outliner | CT | Dice: Mean over 115 structures | 0.8668 (95% interval 0.8538 to 0.8781) | Held-out test: 89 CT scans | held-out |
 | Disc grading research model (MRI) | MRI | kappa: Agreement with SPIDER's Pfirrmann grades, held-out test | 0.773 (95% interval 0.664 to 0.853) | SPIDER held-out test: 44 patients, 264 discs, opened once | held-out |
 | Fracture research model (X-ray) | X-ray | AUROC: Agreement with GRAZPEDWRI-DX's fracture labels, children's wrists | 0.979 (95% interval 0.974 to 0.984) | GRAZPEDWRI-DX held-out test: 4,067 pictures of 1,176 patients with a certain label | held-out |
 | Lung nodule research model (CT) | CT | share matched: Share of LUNA16's marked nodules matched, averaged over seven false-alarm allowances | 88.0% (95% interval 86.0 to 89.6%) | LUNA16: 888 thin-slice LIDC-IDRI scans, five folds, each read by a model that never trained on it | development |
-| Mammogram research model | Mammogram | AUROC: Agreement with CMMD's benign/malignant labels, per picture (bilateral two-view) | 0.7975 (95% interval 0.7754 to 0.8174) | CMMD: 3,744 pictures of 1,775 patients, five folds split by patient | development |
+| Mammogram research model | Mammogram | AUROC: Agreement with CMMD's benign/malignant labels, per breast | 0.8147 (95% interval 0.7945 to 0.8346) | CMMD: 1,872 breasts, five folds split by patient | development |
 | Lumbar spine X-ray corner reader | X-ray | share matched: Share of BUU-LSPINE's marked vertebrae matched, side view (IoU 0.5) | 97.9% (95% interval 97.3 to 98.4%) | All 2,000 BUU-LSPINE patients, out of fold | development |
 <!-- results:end -->
 

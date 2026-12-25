@@ -45,6 +45,8 @@ records/models/*.ckpt
 /card-*.png
 /all/
 /tmp/dredd/
+# Downloaded anatomy-studio CC BY 4.0 demo chunks (~68 MB); never commit.
+/site/data/anatomy-demo/
 # the Architect's clone-token cache (Connections code-duplication-engine.mjs writes it under the scanned root): a
 # scan that leaves it untracked ends dirty, and `ph rsi measure --at` reads UNREADABLE (2026-10-14)
 /tmp/arkitect/

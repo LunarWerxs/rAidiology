@@ -65,6 +65,7 @@ Usage: python core/ledger.py next
        python core/ledger_selftest.py              (its promises, checked in a throwaway folder)
 """
 import argparse
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -94,6 +95,7 @@ DB = (os.path.join(DIR, "ledger.db") if "RAIDIOLOGY_LEDGER" in os.environ
 BUDGET_S = 600.0            # the target for any one run: ten minutes
 CARD_WAIT = "card_wait_s"   # the number a record carries for seconds spent waiting for the card
 LIMIT_S = 3600.0           # the hard ceiling: an hour is a defect to fix that session
+LOCK_WAIT_S = 30.0          # the longest an append waits for another process to finish its own
 BEAT_S = 20.0               # how often an open run saves what it has so far
 NO_RECORD = "no record: the process was killed or crashed"
 # A run that handled a different amount of work is not the same run. These are the numbers that say
@@ -156,6 +158,7 @@ def _dirty():
                 if line.strip()])
 
 
+LOCK_AT = 2 ** 31 - 2       # the Windows lock's byte: past any ledger's end, within a 32-bit file position
 UNKNOWN_BIRTH = -1        # the process is there, but this user may not ask when it started
 
 
@@ -306,8 +309,10 @@ def invocation_rows(inv):
 
 
 def _smi(query):
-    """nvidia-smi's output for one query. No window opens, and a hung driver cannot hang a run."""
-    done = subprocess.run(["nvidia-smi", *query], capture_output=True, text=True, timeout=10,
+    """nvidia-smi's output for one query, about this process's own card (core.card.smi_card: on a many-card box,
+    card 0 was read for every task). No window opens, and a hung driver cannot hang a run."""
+    from core.card import smi_card
+    done = subprocess.run(["nvidia-smi", *smi_card(), *query], capture_output=True, text=True, timeout=10,
                           creationflags=QUIET)
     if done.returncode:
         raise OSError("nvidia-smi exited %d" % done.returncode)
@@ -697,6 +702,58 @@ def waited_note(rec):
     return "  (waited %.0f s for the card)" % w if w >= 1 else ""
 
 
+@contextlib.contextmanager
+def _locked(path):
+    """The ledger file, opened for appending and held against every other writer.
+
+    Appends from two processes at once lost rows on Windows and tore lines. The system lets the lock go
+    when its process ends, so a killed writer blocks nobody. Windows locks one byte far past any ledger's
+    end, so readers are not stopped; elsewhere flock is advisory and never stops them."""
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o666)
+    try:
+        if os.name == "nt":
+            import msvcrt  # noqa: PLC0415
+
+            def lock(mode=msvcrt.LK_NBLCK):
+                os.lseek(fd, LOCK_AT, os.SEEK_SET)
+                msvcrt.locking(fd, mode, 1)
+        else:
+            import fcntl  # noqa: PLC0415
+
+            def lock():
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deadline = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                lock()
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("%s stayed locked by another process for %g s: nothing was written"
+                                       % (path, LOCK_WAIT_S)) from None
+                time.sleep(0.01)
+        try:
+            yield fd
+        finally:
+            if os.name == "nt":
+                lock(msvcrt.LK_UNLCK)
+    finally:
+        os.close(fd)
+
+
+def _append(path, line):
+    """Add one line to a ledger file, on a line of its own even after a writer that died halfway."""
+    with _locked(path) as fd:
+        data = (line + os.linesep).encode("utf-8")
+        size = os.lseek(fd, 0, os.SEEK_END)
+        if size:
+            os.lseek(fd, size - 1, os.SEEK_SET)
+            if os.read(fd, 1) != b"\n":
+                data = os.linesep.encode() + data
+        while data:
+            data = data[os.write(fd, data):]
+
+
 def write(kind, name, seconds, numbers=None, note="", ok=1, *, settings=None, series=None, at=None,
           commit=None, dirty=None, ended="", card_wait=None, failure=None, invocation=None, machine=None):
     """Append one run to ledger/<kind>.jsonl. Returns the record.
@@ -747,8 +804,7 @@ def write(kind, name, seconds, numbers=None, note="", ok=1, *, settings=None, se
         rec["invocation"] = invocation
     if machine:
         rec["machine"] = machine
-    with open(os.path.join(DIR, "%s.jsonl" % kind), "a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, sort_keys=True) + "\n")
+    _append(os.path.join(DIR, "%s.jsonl" % kind), json.dumps(rec, sort_keys=True))
     work = seconds - wait if wait >= 1 else seconds
     flag = "" if work <= BUDGET_S else (
         "  SLOWER THAN THE TEN-MINUTE TARGET" if work <= LIMIT_S else
@@ -796,12 +852,17 @@ def sweep():
         except OSError:
             continue
         numbers = {k: tuple(v) for k, v in rec.get("numbers", {}).items()}
-        done.append(write(
-            rec["kind"], rec["name"], max(0.0, rec.get("beat", 0) - rec.get("t0", 0)), numbers,
-            rec.get("note", ""), 0, settings=rec.get("settings"), series=rec.get("series"),
-            at=time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(rec.get("beat") or time.time())),
-            commit=rec.get("commit", ""), dirty=rec.get("dirty", 0), ended=NO_RECORD,
-            invocation=rec.get("invocation"), machine=rec.get("machine")))
+        try:
+            done.append(write(
+                rec["kind"], rec["name"], max(0.0, rec.get("beat", 0) - rec.get("t0", 0)), numbers,
+                rec.get("note", ""), 0, settings=rec.get("settings"), series=rec.get("series"),
+                at=time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(rec.get("beat") or time.time())),
+                commit=rec.get("commit", ""), dirty=rec.get("dirty", 0), ended=NO_RECORD,
+                invocation=rec.get("invocation"), machine=rec.get("machine")))
+        except OSError as e:            # the file is locked or cannot be written: the next sweep tries again
+            os.replace(claimed, rec["path"])
+            print("ledger: could not sweep %s/%s (%s)" % (rec["kind"], rec["name"], e), file=sys.stderr, flush=True)
+            continue
         try:
             os.remove(claimed)
         except OSError:
@@ -810,18 +871,27 @@ def sweep():
 
 
 def records(kind=None):
-    """Every run ever recorded, oldest first, from the JSONL files."""
+    """Every run ever recorded, oldest first, from the JSONL files. A damaged line is named on stderr and
+    left out; the file is never changed by reading it."""
     if not os.path.isdir(DIR):
         return []
     out = []
     for n in sorted(os.listdir(DIR)):
         if not n.endswith(".jsonl") or (kind and n != "%s.jsonl" % kind):
             continue
-        with open(os.path.join(DIR, n), encoding="utf-8") as f:
-            for line in f:
+        with open(os.path.join(DIR, n), encoding="utf-8", errors="replace") as f:
+            for at, line in enumerate(f, 1):
                 line = line.strip()
-                if line:
-                    out.append(json.loads(line))
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                    if not all(k in rec for k in ("at", "kind", "name", "seconds")):
+                        raise ValueError("not a record")
+                except (ValueError, TypeError):
+                    print("ledger: %s line %d is damaged and was skipped" % (n, at), file=sys.stderr, flush=True)
+                    continue
+                out.append(rec)
     out.sort(key=lambda r: r["at"])
     return out
 

@@ -31,7 +31,7 @@ def numbers():
     for path in sorted(glob.glob(os.path.join(ROOT, "ledger", "*.jsonl"))):
         if os.path.basename(path) == "visitors.jsonl":  # simulated-visitor reviews of the site, not training or test runs
             continue
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 line = line.strip()
                 if not line:

@@ -29,24 +29,24 @@ LEAD = {"AUROC": "How well it ranks cases", "Dice": "Outline overlap", "kappa": 
         "percent": "Share matched"}
 ORDER = ("AUROC", "Dice", "kappa", "percent")
 # The marker only repeats the words beside it, so screen readers skip it. Shapes differ, not just fill:
-# a circle for results on data the model never saw, a diamond for development results.
+# a circle for results on a separate test set, a diamond for development results.
 GLYPH = {
     True: '<svg class="dot-key" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false">'
           '<circle cx="6" cy="6" r="4.5"/></svg>',
     False: '<svg class="dot-key hollow" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false">'
            '<path d="M6 1 11 6 6 11 1 6Z"/></svg>',
 }
-KIND = {True: "Tested on data it never saw", False: "Development result (scored while building)"}
+KIND = {True: "Separate test set", False: "Development result (scored while building)"}
 
 # Plain wording for the strings that come from stats.json (the numbers are never touched).
 SAY = [
     ("Held-out test: 89 CT scans (a scan can sit in more than one group)",
      "89 CT scans the models never saw (a scan can be in more than one group)"),
     ("Held-out test: ", "Tested on "),
-    (", held-out test", ", on data it never saw"),
-    (" held-out test: ", ", tested on data it never saw: "),
-    (" held-out test (", ", tested on pictures it never saw ("),
-    (" held-out test", ", tested on data it never saw"),
+    (", held-out test", ", on a separate test set"),
+    (" held-out test: ", ", separate test set: "),
+    (" held-out test (", ", separate test set ("),
+    (" held-out test", ", separate test set"),
     ("each read by models that never saw it", "each scored by models trained without it"),
     ("each read by a model that never trained on it", "each scored by a model trained without it"),
     ("out of fold", "each scored by a model trained without it"),
@@ -233,10 +233,10 @@ def tiles():
         # A held-out result says in plain words what the tag means; a development one is only "measured".
         if size:
             head = f'<strong>{esc(size.group(1))}</strong> {"test " if h["held_out"] else ""}{esc(size.group(2))}'
-            sub = "none used in training" if h["held_out"] else "scored while building"
+            sub = h.get("tile_note", "none used in training") if h["held_out"] else "scored while building"
         else:
             head, sub = esc(m["scan"]), ""
-        # The headline says "never saw" once per card in words; only a development result gets a chip (a diamond).
+        # Only a development result gets a chip (a diamond).
         tag = "" if h["held_out"] else f'<span class="tag dev">{GLYPH[False]}In development</span>'
         cue = '<span class="cue">See the results</span>'
         w, h_ = webp_size(m["picture"])

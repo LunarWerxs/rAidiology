@@ -47,12 +47,17 @@ NOT_A_DEVICE = ("Not a medical device. rAidiology is for education and research,
 SCAN_KEYS = ("modality", "description", "body_part", "images", "series_fingerprint", "ordered_by")
 MODEL_KEYS = ("name", "version", "profile", "threshold", "measured_on", "auroc", "auroc_95ci",
               "catches", "clears", "who_it_is_not_for", "caveat", "mean_dice", "mean_dice_95ci",
-              "invents")
+              "invents", "calibration_ece", "uncertainty_method")
 FINDING_KEYS = ("id", "image_fingerprint", "image_index", "label", "plain", "score", "confidence",
-                "where")
+                "where", "uncertainty")
 WHERE_KEYS = ("grid", "cells", "note")
+UNCERTAINTY_KEYS = ("mean", "std", "entropy", "bald", "ci95", "tier", "abstain", "method")
+MEASURE_ROW_KEYS = ("image_fingerprint", "image_index", "measure")
+MESH_KEYS = ("files", "anchors", "groups", "coordinate_frame", "note")
+LONGITUDINAL_KEYS = ("days_between", "registration", "organs", "nodules", "spine", "note")
 TOP_KEYS = ("raidiology_findings", "written", "tool", "scan", "model", "summary", "findings",
-            "not_a_medical_device", "what_this_file_is", "outlines")
+            "not_a_medical_device", "what_this_file_is", "outlines", "measures", "uncertainty",
+            "meshes", "longitudinal")
 # Outlines: what a labeller (CT) drew on each image, as closed paths in the image's own pixels.
 OUTLINE_KEYS = ("structures", "about", "dice_on_test", "slices", "note")
 SLICE_KEYS = ("image_fingerprint", "image_index", "paths")
@@ -169,16 +174,53 @@ def outlines(structures, dice_on_test, slices, note, about=None):
                  OUTLINE_KEYS, "the outlines section")
 
 
+def uncertainty_block(mean=None, std=None, entropy=None, bald=None, ci95=None,
+                      tier=None, abstain=None, method=None):
+    """Validated zero-PII uncertainty summary block."""
+    if ci95 is not None:
+        if not (isinstance(ci95, (list, tuple)) and len(ci95) == 2):
+            raise ValueError("ci95 must be a 2-element [low, high] list")
+        ci95 = [float(ci95[0]), float(ci95[1])]
+    return _pick({"mean": mean, "std": std, "entropy": entropy, "bald": bald,
+                  "ci95": ci95, "tier": tier, "abstain": abstain, "method": method},
+                 UNCERTAINTY_KEYS, "uncertainty")
+
+
+def measure_row(measure, image_fingerprint=None, image_index=None):
+    """One image's measurement overlay (e.g. spine X-ray angles/lines)."""
+    return _pick({"image_fingerprint": image_fingerprint, "image_index": image_index,
+                  "measure": dict(measure)},
+                 MEASURE_ROW_KEYS, "a measure row")
+
+
+def meshes_block(files, anchors=None, groups=None, coordinate_frame="mm +X left +Y superior +Z anterior", note=None):
+    """Metadata pointing to local sibling .glb mesh files (no patient identifiers)."""
+    return _pick({"files": list(files), "anchors": anchors, "groups": groups,
+                  "coordinate_frame": coordinate_frame, "note": note},
+                 MESH_KEYS, "the meshes section")
+
+
+def longitudinal_block(days_between=None, registration=None, organs=None, nodules=None, spine=None, note=None):
+    """Anonymised prior-vs-current comparison (relative days only, never dates)."""
+    if days_between is not None and not isinstance(days_between, (int, float)):
+        raise ValueError("days_between must be a number of days, never a calendar date")
+    return _pick({"days_between": days_between, "registration": registration,
+                  "organs": organs, "nodules": nodules, "spine": spine, "note": note},
+                 LONGITUDINAL_KEYS, "the longitudinal section")
+
+
 def finding(id, label, plain, score=None, confidence=None, image_fingerprint=None,
-            image_index=None, where=None):
+            image_index=None, where=None, uncertainty=None):
     """One thing the model found, in the shape the file stores it."""
+    u = _pick(dict(uncertainty), UNCERTAINTY_KEYS, "a finding's uncertainty") if uncertainty is not None else None
     return _pick({"id": str(id), "label": str(label), "plain": str(plain), "score": score,
                   "confidence": confidence, "image_fingerprint": image_fingerprint,
-                  "image_index": image_index, "where": where},
+                  "image_index": image_index, "where": where, "uncertainty": u},
                  FINDING_KEYS, "a finding")
 
 
-def document(scan, model, findings, summary, written=None, tool=None, outlined=None):
+def document(scan, model, findings, summary, written=None, tool=None, outlined=None,
+             measures=None, uncertainty=None, meshes=None, longitudinal=None):
     """The whole file, assembled and checked. `outlined` is what `outlines()` built, for a labeller.
 
     `written` is passed in rather than taken from the clock so a caller that wants a reproducible
@@ -186,7 +228,19 @@ def document(scan, model, findings, summary, written=None, tool=None, outlined=N
     rows = list(findings)
     for f in rows:
         _where(_pick(f, FINDING_KEYS, "a finding"))
-    extra = {"outlines": _pick(dict(outlined), OUTLINE_KEYS, "the outlines section")} if outlined else {}
+        if f.get("uncertainty") is not None:
+            _pick(f["uncertainty"], UNCERTAINTY_KEYS, "a finding's uncertainty")
+    extra = {}
+    if outlined:
+        extra["outlines"] = _pick(dict(outlined), OUTLINE_KEYS, "the outlines section")
+    if measures:
+        extra["measures"] = [_pick(dict(m), MEASURE_ROW_KEYS, "a measure row") for m in measures]
+    if uncertainty:
+        extra["uncertainty"] = _pick(dict(uncertainty), UNCERTAINTY_KEYS, "uncertainty")
+    if meshes:
+        extra["meshes"] = _pick(dict(meshes), MESH_KEYS, "the meshes section")
+    if longitudinal:
+        extra["longitudinal"] = _pick(dict(longitudinal), LONGITUDINAL_KEYS, "the longitudinal section")
     return {**extra, 
         "raidiology_findings": VERSION,
         "written": written or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -250,8 +304,19 @@ def read(path):
     _pick(doc.get("model", {}), MODEL_KEYS, "the model section")
     for f in doc.get("findings", []):
         _where(_pick(f, FINDING_KEYS, "a finding"))
+        if f.get("uncertainty") is not None:
+            _pick(f["uncertainty"], UNCERTAINTY_KEYS, "a finding's uncertainty")
     if "outlines" in doc:
         _pick(doc["outlines"], OUTLINE_KEYS, "the outlines section")
         for row in doc["outlines"].get("slices", []):
             _paths(_pick(row, SLICE_KEYS, "an outlined image"))
+    if "measures" in doc:
+        for row in doc["measures"]:
+            _pick(row, MEASURE_ROW_KEYS, "a measure row")
+    if "uncertainty" in doc:
+        _pick(doc["uncertainty"], UNCERTAINTY_KEYS, "uncertainty")
+    if "meshes" in doc:
+        _pick(doc["meshes"], MESH_KEYS, "the meshes section")
+    if "longitudinal" in doc:
+        _pick(doc["longitudinal"], LONGITUDINAL_KEYS, "the longitudinal section")
     return doc

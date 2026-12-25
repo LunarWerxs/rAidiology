@@ -80,7 +80,7 @@ The maintainer may ask for changes, may decline a pull request, or may take your
 
 ## Your contribution and the licence
 
-The project is under the [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use needs a separate licence from LunarWerx. When you contribute, your work becomes part of the project and is offered under those terms, together with the grant you make in the [CLA](CLA.md).
+The project is under the [rAidiology Software License (Proprietary — All Rights Reserved)](LICENSE). Commercial, business, and government use needs a separate licence from LunarWerx. When you contribute, your work becomes part of the project and is offered under those terms, together with the grant you make in the [CLA](CLA.md).
 
 ## Reporting a problem
 

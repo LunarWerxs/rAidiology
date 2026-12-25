@@ -176,39 +176,59 @@ async function doSend(mine, root, built, ui) {
   const prog = progressBlock();
   ui.status.replaceChildren(prog.box);
   prog.set('Locking and sending…', 0);
+  // The number has its own place on the page, which opening another scan does not clear.
+  const place = h('section', { className: 'pane donate-number-pane' });
+  let given = null;
   try {
     const publicJwk = await publicKey();
     const done = await sendDonation({
       built, publicJwk, baseUrl: DONATION_BASE, fetch: donationFetch, now: new Date(),
+      onNumber: (result) => {
+        given = result;
+        place.append(numberStep('Your donation number. Your scan is being sent now.', result));
+        root.before(place);
+      },
       onProgress: (n, total) => prog.set(`Sending part ${n} of ${total}…`, n / Math.max(total, 1)),
     });
-    if (mine !== token) return;
-    success(root, done);
+    place.replaceChildren(success(done));
+    if (mine === token) { root.hidden = true; root.replaceChildren(); }
+    place.scrollIntoView({ block: 'start' });
   } catch (e) {
+    if (given && e.leftover) {
+      place.replaceChildren(numberStep('Your scan was not fully sent. Use this number to delete what was left.', given),
+        h('p', { className: 'warn-note', role: 'alert' }, explainError(e)));
+    } else if (mine === token) place.remove();
+    else place.replaceChildren(h('p', { className: 'warn-note', role: 'alert' }, explainError(e)));
     prog.box.remove();
     ui.status.replaceChildren(h('p', { className: 'warn-note' }, explainError(e)));
     for (const b of [ui.send, ui.no, ui.save, ...ui.ids]) b.disabled = false;
   }
 }
 
-function success(root, done) {
-  const box = step('Thank you. Your scan was sent.');
-  box.append(
-    h('p', {}, 'Here\'s your donation number. You\'ll need it to see, save or delete your scan.'),
-    h('div', { className: 'number-big', id: 'donate-number' }, done.display),
-    h('p', { className: 'warn-note' }, 'We can\'t show this number again, and we don\'t keep it. If you lose it, we can\'t recover it or find your scan for you. Save it now.'),
-  );
+/** The number with its two ways to keep it. */
+function numberStep(title, done) {
+  const box = step(title);
   const copy = h('button', { type: 'button', className: 'ghost' }, 'Copy the number');
   copy.onclick = async () => { try { await navigator.clipboard.writeText(done.display); copy.textContent = 'Copied'; } catch { copy.textContent = 'Select the number and copy it'; } };
   const saveNum = h('button', { type: 'button', className: 'ghost' }, 'Save the number');
-  saveNum.onclick = () => saveFile('rAidiology-donation-number.txt', `rAidiology donation number: ${done.display}\nSee, save or delete it on this site's donation page (donation.html)\n`, 'text/plain');
+  saveNum.onclick = () => saveFile('rAidiology-donation-number.txt', `rAidiology donation number: ${done.display}\nSee, save or delete it at ${new URL('donation.html', location.href).href}\n`, 'text/plain');
+  box.append(
+    h('p', {}, 'You\'ll need this number to see, save or delete your scan.'),
+    h('div', { className: 'number-big', id: 'donate-number' }, done.display),
+    h('p', { className: 'warn-note' }, 'We can\'t show this number again later, and we don\'t keep it. If you lose it, we can\'t recover it or find your scan for you. Save it now.'),
+    h('div', { className: 'actions' }, copy, saveNum),
+  );
+  return box;
+}
+
+function success(done) {
+  const box = numberStep('Thank you. Your scan was sent.', done);
   const perm = h('button', { type: 'button', className: 'cta' }, 'Save your permission copy');
   perm.onclick = () => saveFile('rAidiology-my-permission.html', done.permissionHtml, 'text/html');
   box.append(
-    h('div', { className: 'actions' }, perm, copy, saveNum),
+    h('div', { className: 'actions' }, perm),
     h('p', {}, 'The permission copy is one file with the words you agreed to, today’s date and your number.'),
     h('p', {}, 'To see, save or delete your scan later, go to ', h('a', { href: '/donation.html' }, 'the donation page'), ' and type the number.'),
   );
-  root.replaceChildren(box);
-  box.scrollIntoView({ block: 'start' });
+  return box;
 }

@@ -14,10 +14,10 @@ Source files this module reads, and nothing else:
     test unit appears in them (the check fails loudly if one does).
   * modalities/xray/eval/datasets.py (imported, not copied) - the standing way the two collections'
     own index files are read and the subgroups derived from them: FracAtlas' own dataset.csv
-    (D:/NEWProjects/active/rAidiology/Datasets/public/fracatlas/FracAtlas/dataset.csv) gives each
+    (Datasets/public/fracatlas/FracAtlas/dataset.csv) gives each
     picture a body part (the first of its hip/shoulder/leg/hand flags) and a view (the first of its
     frontal/lateral/oblique flags); GRAZPEDWRI-DX' own dataset.csv
-    (D:/NEWProjects/active/rAidiology/Datasets/public/grazpedwri-dx/dataset.csv) gives each
+    (Datasets/public/grazpedwri-dx/dataset.csv) gives each
     picture an age band (0-5, 6-10, 11-14, 15-19, the bands datasets.py uses), a sex (its gender
     column) and a view (its projection column, coded 1 frontal, 2 lateral, 3 oblique in the
     dataset's own data definition).

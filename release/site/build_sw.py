@@ -9,8 +9,11 @@ SITE = ROOT / "site"
 PAGES = ["index.html", "open.html", "run.html", "donation.html", "health-data-privacy.html", "models.html", "support.html", "pricing.html", "thanks.html"]
 # Source Serif stays in the repo (the share images use it) but no page loads it since site v3.
 # data/models/skeleton.glb is 2.7 MB and only report.html loads it, from the network; the hero loads skeleton-hero.glb.
-SKIP = {"img/og.png", "img/screenshot-home.png", "fonts/SourceSerif4-Variable.woff2", "fonts/OFL-SourceSerif4.txt",
-        "data/models/skeleton.glb"}
+SKIP = {"img/og.png", "img/screenshot-home.png", "img/readme.webp", "fonts/SourceSerif4-Variable.woff2", "fonts/OFL-SourceSerif4.txt",
+        "data/models/skeleton.glb",
+        # The female skeleton and the skin and organ shells (4.3 MB together) are the report viewer's too.
+        "data/models/skeleton-female.glb", "data/models/skeleton-female.json", "data/models/body-female.glb",
+        "data/models/body-male.glb", "data/models/organs-female.glb", "data/models/organs-male.glb"}
 DIRS = ["css", "js", "fonts", "img", "data/models"]
 FILES = ["manifest.webmanifest", "data/stats.json", "data/scan-pictures.json"]
 NEVER = ("data/meshes/", "data/stacks/", "data/report", "report", "api/", "launcher/", "sample/")

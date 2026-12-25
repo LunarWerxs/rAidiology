@@ -93,6 +93,9 @@ SETTINGS = {
     "rotate_deg": 8.0, "scale_jitter": 0.10, "shift": 0.05,
     "jitter": 0.15, "gamma": 0.3,
     "flip": True,
+    "flip_la": False,
+    "aspect_jitter": 0.0,
+    "facing_head": False,
     "sigma": 6.0,         # the Gaussian target's spread, canvas pixels
     "heat_weight": 0.5,   # the cross-entropy's weight against the L1 on coordinates
     "l1_unit": 8.0,       # canvas pixels the L1 is divided by
@@ -114,6 +117,9 @@ HELP = {
     "rotate_deg": "rotation drawn uniformly in +-this", "scale_jitter": "scale drawn in 1 +- this",
     "shift": "shift drawn in +- this share of the canvas", "jitter": "brightness and contrast nudge",
     "gamma": "log of the gamma exponent drawn in +-this", "flip": "front view only: draw a horizontal flip",
+    "flip_la": "side view: allow horizontal flip augmentation for right-facing external films",
+    "aspect_jitter": "anisotropic x/y scale jitter fraction for squeezed/stretched external exports",
+    "facing_head": "enable optional 2-logit left/right facing orientation head on UNet bottleneck",
     "sigma": "target Gaussian spread in canvas pixels", "heat_weight": "weight of the heat-map cross-entropy",
     "l1_unit": "canvas pixels the coordinate L1 is divided by", "seed": "shifts every draw",
     "extra_landmarks": "side view only: train on the spondylolisthesis-landmarks pictures too (landmarks.py; scaled to BUU's vertebra "
@@ -156,7 +162,7 @@ class UNet(nn.Module):
     """Stride-2 stem, then levels at 1/2, 1/4, 1/8, 1/16 and 1/32 of the canvas; the decoder climbs back
     to 1/2 and a 1 x 1 convolution gives one map per corner."""
 
-    def __init__(self, widths, n_points):
+    def __init__(self, widths, n_points, facing_head=False):
         super().__init__()
         w = list(widths)
         self.stem = nn.Sequential(nn.Conv2d(1, w[0], 3, stride=2, padding=1, bias=False),
@@ -164,17 +170,27 @@ class UNet(nn.Module):
         self.enc = nn.ModuleList([conv_block(w[0], w[0])] + [conv_block(w[i - 1], w[i]) for i in range(1, len(w))])
         self.dec = nn.ModuleList([conv_block(w[i] + w[i - 1], w[i - 1]) for i in range(len(w) - 1, 0, -1)])
         self.head = nn.Conv2d(w[0], n_points, 1)
+        self.facing_head = bool(facing_head)
+        self.facing = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(w[-1], 2)) if self.facing_head else None
+        self.last_facing_logits = None
 
-    def forward(self, x):
+    def forward(self, x, return_facing=False):
         h = self.enc[0](self.stem(x))
         skips = [h]
         for blk in self.enc[1:]:
             h = blk(F.max_pool2d(h, 2))
             skips.append(h)
+        if self.facing is not None:
+            self.last_facing_logits = self.facing(h)
+        else:
+            self.last_facing_logits = None
         for blk, skip in zip(self.dec, reversed(skips[:-1])):
             h = F.interpolate(h, size=skip.shape[-2:], mode="bilinear", align_corners=False)
             h = blk(torch.cat([h, skip], dim=1))
-        return self.head(h)
+        out = self.head(h)
+        if return_facing:
+            return out, self.last_facing_logits
+        return out
 
 
 def soft_argmax(logits):
@@ -225,7 +241,7 @@ def augment(x, pts, g, view, o):
     def u(*shape):
         return torch.rand(*shape, device=dev, generator=g) * 2 - 1
 
-    if view == "AP" and o["flip"]:
+    if (view == "AP" or (view == "LA" and o.get("flip_la", False))) and o["flip"]:
         f = torch.rand(b, device=dev, generator=g) < 0.5
         x = torch.where(f[:, None, None, None], x.flip(-1), x)
         pf = pts.clone()
@@ -234,9 +250,13 @@ def augment(x, pts, g, view, o):
         pts = torch.where(f[:, None, None], pf, pts)
     ang = u(b) * (o["rotate_deg"] * math.pi / 180.0)
     sc = 1.0 + u(b) * o["scale_jitter"]
+    aspect_j = float(o.get("aspect_jitter", 0.0))
+    sc_x = sc * (1.0 + u(b) * aspect_j) if aspect_j > 0 else sc
+    sc_y = sc
     t = torch.stack([u(b) * o["shift"] * ww, u(b) * o["shift"] * hh], dim=-1)
-    cos, sin = torch.cos(ang) * sc, torch.sin(ang) * sc
-    A = torch.stack([torch.stack([cos, -sin], -1), torch.stack([sin, cos], -1)], -2)       # (B, 2, 2)
+    cos_x, sin_x = torch.cos(ang) * sc_x, torch.sin(ang) * sc_x
+    cos_y, sin_y = torch.cos(ang) * sc_y, torch.sin(ang) * sc_y
+    A = torch.stack([torch.stack([cos_x, -sin_y], -1), torch.stack([sin_x, cos_y], -1)], -2)       # (B, 2, 2)
     c = torch.tensor([ww / 2.0, hh / 2.0], device=dev)
     bvec = c[None] + t - torch.einsum("bij,j->bi", A, c)                                    # p_out = A p_in + bvec
     Fm = torch.zeros(b, 3, 3, device=dev)

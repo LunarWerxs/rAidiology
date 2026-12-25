@@ -1,6 +1,6 @@
 // rAidiology service worker. The precache list and version are written by release/site/build_sw.py.
 // precache:start
-const VERSION = '18eb1ea3b81b';
+const VERSION = '98a05eb37bf4';
 const PRECACHE = [
   './css/brand.css',
   './css/ctdemo.css',

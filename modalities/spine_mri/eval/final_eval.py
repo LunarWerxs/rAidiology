@@ -60,6 +60,8 @@ def main():
     g.add_argument("--finish", action="store_true")
     ap.add_argument("--with-medgemma", action="store_true")
     ap.add_argument("--grader-version", type=int, default=1)
+    ap.add_argument("--grader-versions", default="", help="Comma-separated multi-seed grader versions, e.g. 144,145,146")
+    ap.add_argument("--no-tss", action="store_true", help="Use commercial-clean finder/outliner instead of TotalSpineSeg")
     a = ap.parse_args()
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
     if a.finish:
@@ -75,12 +77,22 @@ def main():
         q = os.path.join(EVAL, "medgemma_qualify.json")
         if not (os.path.exists(q) and json.load(open(q)).get("qualifies")):
             sys.exit("MedGemma did not qualify on development folds (medgemma_qualify.json); run without --with-medgemma.")
+    scored = [int(v) for v in a.grader_versions.split(",") if v.strip()] or [a.grader_version]
     record(state, commit=commit, dev_pfirrmann_kappa=kappas, reference=reference, panel=a.panel,
-           with_medgemma=a.with_medgemma)
+           with_medgemma=a.with_medgemma, grader_versions=scored)     # specialist.py quotes the score for these only
     record(state, test_opened=time.strftime("%Y-%m-%d %H:%M:%S"))
-    run("run_split.py", "test")
-    run("crops.py", "test")
-    run("grader.py", "predict", "test", "--version", str(a.grader_version))
+    if a.no_tss:
+        run("run_split.py", "test", "--skip-tss", "--localisation", "finder")
+        run("crops.py", "finder", "test")
+    else:
+        run("run_split.py", "test")
+        run("crops.py", "test")
+    g_args = ["grader.py", "predict", "test", "--version", str(a.grader_version)]
+    if a.grader_versions:
+        g_args += ["--versions", a.grader_versions]
+    if a.no_tss:
+        g_args += ["--localisation", "finder"]
+    run(*g_args)
     if a.with_medgemma:
         run("medgemma_runner.py", "test")
     if a.panel == "agents":

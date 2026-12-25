@@ -1,0 +1,6 @@
+# Reading an X-ray through the MCP server (pip install -r mcp/requirements.txt)
+onnxruntime
+numpy
+pandas
+pillow
+pydicom

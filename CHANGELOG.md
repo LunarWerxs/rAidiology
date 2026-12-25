@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+- **Fixes from a full review (2026-12-25).** The viewer names and turns every view from the scan's own
+  tags, says when a slice or a view can't be shown, and reads more kinds of stored pictures correctly.
+  The MCP server reads one evenly spaced stack, names the images it left out, and keeps running after a
+  bad request. The disc grader gives the same grades however the file stores its axes, and a spine
+  report takes numbers only from its own run. The chest X-ray card says that 901 of its test pictures
+  were in the pre-training pool, without labels, and the mammogram headline is now per breast. Support
+  amounts are whole dollars.
+- **Files that hold many pictures open in full.** An ultrasound clip, or an MRI or CT kept as one file,
+  can be stepped through picture by picture, and the side and front views are built from it when it says
+  where each picture sits.
+- **Two test scores measured again.** Without the 901 chest pictures that were in the pre-training pool the
+  chest score is 0.8187 (0.8175 with them). Without the 33 copied FracAtlas pictures the fracture score is
+  0.915 (0.918 with them).
 - **The sample scan names what you point at.** "Try a sample scan" opens a real CT with every organ,
   bone and blood vessel outlined; pointing at an outline, or tapping it on a phone, names it in plain
   words beside the point ("liver: the large organ that cleans the blood and makes bile"). The outlines

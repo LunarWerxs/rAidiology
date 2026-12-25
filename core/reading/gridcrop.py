@@ -9,13 +9,6 @@ import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
-PNG = os.environ.get("READER_PNG", os.path.join(ROOT, "png"))
-meta = json.load(open(os.path.join(PNG, "series_meta.json")))
-out, x0, y0, x1, y1, scale, *items = sys.argv[1:]
-x0, y0, x1, y1, scale = int(x0), int(y0), int(x1), int(y1), float(scale)
-font = _font(12)
-tiles = []
 
 def _font(size):
     """Arial where it is installed (Windows), else Pillow's own font."""
@@ -23,6 +16,15 @@ def _font(size):
         return ImageFont.truetype("arial.ttf", size)
     except OSError:
         return ImageFont.load_default()
+
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+PNG = os.environ.get("READER_PNG", os.path.join(ROOT, "png"))
+meta = json.load(open(os.path.join(PNG, "series_meta.json")))
+out, x0, y0, x1, y1, scale, *items = sys.argv[1:]
+x0, y0, x1, y1, scale = int(x0), int(y0), int(x1), int(y1), float(scale)
+font = _font(12)
+tiles = []
 
 for it in items:
     s, i, *win = it.split(":")

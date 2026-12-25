@@ -18,14 +18,32 @@ import onnxruntime as ort
 
 import datasets
 import prepare
-from core import paths
+from core import paths, weights
 
 READ_BATCH = 8
 _SESSIONS = {}
 
 
+def _has_graph(folder):
+    return os.path.exists(os.path.join(folder, "ensemble.onnx"))
+
+
 def model_dir(version):
-    return os.path.join(paths.MODELS, "xray-fracture-detector-v%d" % version)
+    """The folder of that version wherever core/weights.py finds it, else where the exporter would write it."""
+    return (weights.find("fracture-detector", version, _has_graph)
+            or os.path.join(paths.MODELS, "xray-fracture-detector-v%d" % version))
+
+
+def _other_versions(version):
+    """What to say when this version is absent and others are here, or ""."""
+    have = sorted({v for v, f in weights.candidates("fracture-detector")
+                   if v is not None and v != version and weights.has_weights(f)})
+    if not have or weights.find("fracture-detector", version):
+        return ""
+    return ("Only version %s of the fracture model is on this computer. This server reads version %d only, so "
+            "nothing was read.%s" % (" and ".join(str(v) for v in have), version,
+                                     " reading/xray/fracture_reader.py reads versions 140 and 141."
+                                     if set(weights.PAIR) <= set(have) else ""))
 
 
 def _sha256(path):
@@ -43,13 +61,18 @@ def session(version):
     d = model_dir(version)
     graph = os.path.join(d, "ensemble.onnx")
     if not os.path.exists(graph):
-        raise SystemExit("no %s: make it with python tools/export_detector_onnx.py --version %d" % (graph, version))
+        others = _other_versions(version)
+        if others:
+            raise RuntimeError(others)
+        raise RuntimeError("The fracture model is not on this computer, so nothing was read. The model is licensed "
+                           "and does not come with the code. Its files go in %s. With the licensed weights there, "
+                           "make ensemble.onnx with python tools/export_detector_onnx.py --version %d." % (d, version))
     s = ort.InferenceSession(graph, providers=["CPUExecutionProvider"])
     made_from = s.get_modelmeta().custom_metadata_map
     for name, digest in made_from.items():
         source = os.path.join(d, name)
         if name.endswith(".pt") and os.path.exists(source) and _sha256(source) != digest:
-            raise SystemExit("%s was exported from other weights than %s holds now; export it again" % (graph, name))
+            raise RuntimeError("%s was exported from other weights than %s holds now; export it again" % (graph, name))
     meta = json.load(open(os.path.join(d, "meta.json"), encoding="utf-8"))
     _SESSIONS[version] = (s, meta)
     return s, meta

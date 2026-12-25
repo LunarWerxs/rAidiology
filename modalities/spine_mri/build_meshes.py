@@ -26,12 +26,16 @@ def to_app(ijk, affine):
 def surface(mask, zooms, affine, offset, target):
     f = np.array(zooms) / ISO
     m = ndimage.zoom(mask.astype(np.float32), f, order=1)
+    # zoom runs end sample to end sample, so a step back is (n_in - 1) / (n_out - 1) voxels, not 1 / scale
+    n_in, n_out = np.array(mask.shape), np.array(m.shape)
+    step = np.where((n_in > 1) & (n_out > 1), (n_in - 1) / np.maximum(n_out - 1, 1), 1 / np.array(f))
+    shift = np.where(n_in > 1, 0.0, -(n_out - 1) / 2 * step)     # a single slice stays centred on itself
     m = ndimage.gaussian_filter(m, sigma=0.9)
     m = np.pad(m, 2)
     if m.max() < 0.5:
         return None
     verts, faces, _, _ = measure.marching_cubes(m, 0.5, step_size=1)
-    verts = (verts - 2) / f + offset  # back to original voxel index space
+    verts = (verts - 2) * step + shift + offset  # back to original voxel index space
     mesh = trimesh.Trimesh(to_app(verts, affine), faces[:, ::-1], process=True)
     trimesh.smoothing.filter_taubin(mesh, iterations=12)
     if len(mesh.faces) > target:

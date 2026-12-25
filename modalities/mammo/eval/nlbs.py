@@ -188,7 +188,7 @@ def pretrain_rows():
     return sub, Rows(FileRows(PIX, (n, H, W)), rows)
 
 
-def pretrain(epochs, minutes, sec_per_epoch, sets):
+def pretrain(epochs, minutes, sec_per_epoch, sets, twoview=False, bilateral=False, init=None):
     import torch
     if (epochs is None) == (minutes is None):
         sys.exit("pretrain takes --epochs E, or --minutes M with --sec-per-epoch S; not both, not neither")
@@ -198,6 +198,12 @@ def pretrain(epochs, minutes, sec_per_epoch, sets):
         epochs = max(1, int(minutes * 60 // sec_per_epoch))
     o = mammo.parse_sets(list(sets))
     o["epochs"] = epochs
+    if bilateral:
+        o["bilateral"] = True
+    elif twoview:
+        o["twoview"] = True
+    if init:
+        o["init"] = init
     mammo.limit_card_memory(torch)
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     df, pix = pretrain_rows()
@@ -279,6 +285,9 @@ def main():
     t.add_argument("--epochs", type=int)
     t.add_argument("--minutes", type=float)
     t.add_argument("--sec-per-epoch", type=float)
+    t.add_argument("--twoview", action="store_true", help="Pretrain with CC+MLO TwoViewNet")
+    t.add_argument("--bilateral", action="store_true", help="Pretrain with bilateral L/R + CC+MLO BilateralTwoViewNet")
+    t.add_argument("--init", default=None, help="Optional warm-start checkpoint path (e.g. omama-v1)")
     t.add_argument("--set", action="append", default=[], metavar="key=<json>")
     sub.add_parser("selftest")
     x = ap.parse_args()
@@ -292,7 +301,7 @@ def main():
                 sys.exit("--only takes tops from %s, got %r" % (", ".join(TOPS), x.only))
         return prepare(only)
     if x.cmd == "pretrain":
-        return pretrain(x.epochs, x.minutes, x.sec_per_epoch, x.set)
+        return pretrain(x.epochs, x.minutes, x.sec_per_epoch, x.set, twoview=x.twoview, bilateral=x.bilateral, init=x.init)
     return selftest()
 
 

@@ -77,13 +77,16 @@ if (box) {
   }
 
   function parse(text) {
-    const n = parseInt(String(text).replace(/[^0-9]/g, ''), 10);
-    return Number.isFinite(n) ? n : 0;
+    // Whole dollars: "$1,500" and "7.00" are fine. NaN for cents, a minus or letters, never a larger number.
+    const t = String(text).replace(/[\s,$]/g, '');
+    if (!t) return 0;
+    return /^\d+(\.0*)?$/.test(t) ? parseInt(t, 10) : NaN;
   }
 
   // What stops checkout, if anything: the message under the box and the words on the disabled button.
   function problem() {
     const n = state.amount;
+    if (Number.isNaN(n)) return { msg: 'Whole dollars only, such as 7.', btn: 'Whole dollars only' };
     if (!n) return { msg: '', btn: 'Choose an amount' };
     if (n < MIN) return { msg: 'Enter $3 or more.', btn: 'Pay $3 or more' };
     if (n > MAX[state.freq]) {
@@ -106,7 +109,7 @@ if (box) {
     const monthly = state.freq === 'month';
     segs.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.freq === state.freq)));
     chips.forEach((c) => c.setAttribute('aria-pressed', String(!state.custom && Number(c.dataset.amt) === n)));
-    if (from !== 'box') box.value = state.custom && n ? String(n) : '';
+    if (from !== 'box' && !Number.isNaN(n)) box.value = state.custom && n ? String(n) : '';
 
     // While someone is still typing, a low amount only greys the button; the message waits for the pause.
     const showBad = Boolean(bad && bad.msg) && (state.settled || !state.custom);

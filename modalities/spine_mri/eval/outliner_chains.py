@@ -131,6 +131,8 @@ def main():
     ap.add_argument("mode", choices=["dump", "replay"])
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 6))
     a = ap.parse_args()
+    if a.workers < 1:
+        ap.error("--workers must be at least 1")
     if a.mode == "dump":
         dump(a.workers)
         return

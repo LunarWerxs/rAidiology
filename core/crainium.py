@@ -13,12 +13,23 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-CLI = Path("D:/NEWProjects/shared/Connections/scripts/crainium-docs-cli.mjs")
 _SCRATCH = REPO / "work" / "crainium-write"
 
 
+def _cli():
+    """Connections' docs tool. Connections is the folder RAIDIOLOGY_CONNECTIONS names, else the one found as
+    connections/Connections beside a folder above this checkout (a linked worktree sits deeper than the main one)."""
+    named = os.environ.get("RAIDIOLOGY_CONNECTIONS")
+    roots = [Path(named)] if named else [up / "connections" / "Connections" for up in REPO.parents]
+    for root in roots:
+        for name in ("crainium-docs-cli.ts", "crainium-docs-cli.mjs"):
+            if (root / "scripts" / name).is_file():
+                return root / "scripts" / name
+    raise RuntimeError("Connections' docs tool was not found: set RAIDIOLOGY_CONNECTIONS to the Connections folder")
+
+
 def _run_cli(*args):
-    cmd = ["node", str(CLI), *args[:1], "--checkout", str(REPO), *args[1:]]
+    cmd = ["node", str(_cli()), *args[:1], "--checkout", str(REPO), *args[1:]]
     done = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if done.returncode != 0:
         raise RuntimeError("crainium-docs-cli %s failed (exit %d): %s" % (args[0], done.returncode, done.stdout + done.stderr))

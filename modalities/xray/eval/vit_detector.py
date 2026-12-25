@@ -150,13 +150,7 @@ def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, enc_pat
     dev, r = xd.DEV, recipe(settings)
     if dev.type == "cuda":
         torch.cuda.empty_cache()
-    tr_all = dev_rows[df.fold.values[dev_rows] != fold]
-    te = dev_rows[df.fold.values[dev_rows] == fold]
-    units = sorted(set(df.patient.values[tr_all]))
-    rng = np.random.default_rng(seed + fold)
-    held = set(np.asarray(units)[rng.permutation(len(units))[:int(round(r["val_share"] * len(units)))]])
-    val = tr_all[np.isin(df.patient.values[tr_all], list(held))]
-    tr = tr_all[~np.isin(df.patient.values[tr_all], list(held))]
+    te, tr, val = xd.fold_rows(df, dev_rows, fold, seed, r["val_share"])
     sample = pix[torch.as_tensor(df.stack_row.values[tr[:4096]], dtype=torch.long, device=pix.device)]
     mean, sd = xd.pixel_mean_sd(sample)
     del sample
@@ -298,6 +292,7 @@ def train(version, epochs, batch, folds, settings=None):
     if not os.path.exists(enc_path):
         raise SystemExit("no encoder at %s; pretrain it first" % enc_path)
     df, arrays, _ = xd.table(("dev",), names)
+    copies_left_out = xd.mark_test_copies(df)
     pix = xd.stack(df, arrays)
     dev_rows = df.index.values[df.readable.values]
     n_datasets, px = len(names), tuple(int(v) for v in pix.shape[-2:])
@@ -308,7 +303,7 @@ def train(version, epochs, batch, folds, settings=None):
         "version": version, "epochs": epochs, "batch": batch, "settings": settings, "recipe": r, "seed": seed, "cfg": xd.CFG,
         "encoder": [st.st_size, st.st_mtime_ns], "split_sha256": xd.sha256(xd.splitmod.PATH),
         "cache_sha256": {d: xd.sha256(xd.prepare.cache_paths(d, size)[1]) for d in names},
-        "dev_rows": int(len(dev_rows))}, sort_keys=True, default=str))
+        "test_copies_left_out": copies_left_out, "dev_rows": int(len(dev_rows))}, sort_keys=True, default=str))
     oof = pd.Series(np.nan, index=df.index)
     infos = {}
     for k in range(xd.FOLDS):      # every fold: a finished one from an earlier call is loaded even when not listed now
@@ -347,7 +342,7 @@ def train(version, epochs, batch, folds, settings=None):
         return
     meta = {"version": version, "arch": ARCH, "recipe": r, "settings": settings, "mae": r["mae"], "folds": [infos[k] for k in range(xd.FOLDS)],
             "datasets": names, "seed": seed, "split_sha256": fingerprint["split_sha256"],
-            "cache_sha256": fingerprint["cache_sha256"], "trained": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "cache_sha256": fingerprint["cache_sha256"], "test_copies_left_out": copies_left_out, "trained": time.strftime("%Y-%m-%d %H:%M:%S"),
             "device": torch.cuda.get_device_name(0) if xd.DEV.type == "cuda" else "cpu"}
     thresholds = write_oof(out, df, oof, names, meta)
     print("trained: %s  out-of-fold AUROC %s  thresholds %s"

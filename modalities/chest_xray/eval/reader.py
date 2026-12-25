@@ -113,6 +113,8 @@ SETTINGS = {
     "ema": "decay d in (0, 1): an exponential moving average of the weights and BatchNorm buffers "
            "(torch.optim.swa_utils.AveragedModel, get_ema_multi_avg_fn(d), use_buffers=True) is updated after every "
            "optimiser step; early stopping scores it, it is saved and it reads the held-out fold; unset is the recipe's",
+    "backbone": "optional encoder architecture: 'chestnet' (default), 'resnet34', or 'convnext_tiny' (all trained from scratch, zero pretrained weights)",
+    "box_head": "true: add an auxiliary 1x1 spatial localization head for box/lesion heatmaps on the final feature map",
     "clean_first": "path of an out-of-fold logits npz from an earlier five-fold run (image, y, logit): the cells it disputes "
                    "(confident learning's rule) are left out of the training loss for the first clean_epochs epochs; "
                    "early stopping and the held-out fold are never masked; unset is the recipe's",
@@ -245,12 +247,46 @@ def widths_of(settings, cfg=None):
     return list(w) if w is not None else list((cfg or CFG)["widths"])
 
 
+class BackboneChestNet(nn.Module):
+    """Commercial-clean (from-scratch, pretrained=False) ResNet34 or ConvNeXt-Tiny chest reader with optional box head."""
+
+    def __init__(self, backbone, dropout, n_labels, renderings=1, box_head=False):
+        super().__init__()
+        import timm
+        self.backbone_name = backbone
+        self.renderings = int(renderings)
+        self.encoder = timm.create_model(backbone, pretrained=False, in_chans=self.renderings,
+                                         num_classes=0, global_pool="")
+        feat_ch = int(self.encoder.num_features)
+        self.drop = nn.Dropout(dropout)
+        self.head = nn.Linear(feat_ch, n_labels)
+        self.box_head = nn.Conv2d(feat_ch, n_labels, 1) if box_head else None
+        self.last_box_map = None
+
+    def forward(self, x, return_box=False):
+        if self.renderings == 3:
+            x = add_renderings(x)
+        f = self.encoder.forward_features(x)
+        if self.box_head is not None:
+            self.last_box_map = self.box_head(f)
+        else:
+            self.last_box_map = None
+        logits = self.head(self.drop(f.mean(dim=(2, 3))))
+        if return_box:
+            return logits, self.last_box_map
+        return logits
+
+
 def build_net(settings, n_labels=None, lung_aux=False):
-    """The ChestNet a version's settings describe: what training builds (lung_aux True when it trains the lung head) and what every
-    reader built from a saved version's settings reads with."""
+    """The ChestNet (or optional from-scratch ResNet34/ConvNeXt-Tiny) a version's settings describe."""
     n_labels = len(datasets.LABELS) if n_labels is None else n_labels
+    bb = (settings or {}).get("backbone", "chestnet")
+    renderings = int((settings or {}).get("renderings", 1))
+    if bb in ("resnet34", "convnext_tiny"):
+        return BackboneChestNet(bb, CFG["dropout"], n_labels, renderings=renderings,
+                                box_head=bool((settings or {}).get("box_head", False)))
     return ChestNet(widths_of(settings), CFG["dropout"], CFG["stem_stride"], n_labels,
-                    renderings=int((settings or {}).get("renderings", 1)), lung_aux=lung_aux)
+                    renderings=renderings, lung_aux=lung_aux)
 
 
 def lung_table(df, size):

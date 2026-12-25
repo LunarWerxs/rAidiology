@@ -23,7 +23,7 @@ Version 216 is a team of ten networks whose scores are averaged, each network co
 
 The score is **AUROC**. It is the chance that a picture with the finding gets a higher score than a picture without it. 0.5 is a coin toss and 1.0 is perfect. The **95% interval** is the range the true score probably falls in. It comes from resampling patients 2,000 times.
 
-The test is NIH's official test list: 25,596 pictures of 2,797 patients, where 61.5 of every 100 pictures are abnormal. The labels are NIH's own. The list was kept out of all training, including pre-training.
+The test is NIH's official test list: 25,596 pictures of 2,797 patients, where 61.5 of every 100 pictures are abnormal. The labels are NIH's own. None of its labels were used in training. 901 of its pictures (3.5 of every 100) were in the unlabelled pre-training pool by mistake, re-packed inside another collection (the Kiran and Jabeen tuberculosis sets). Scored again without them, from the saved outputs of the same read, the model gets 0.8187 (0.8119 to 0.8249) on the other 24,695 pictures, so they did not raise the score.
 
 This list has been read three times, each time by a newer reader. The scores were 0.7965, then 0.7995, then 0.8175 for this model. A new read was allowed only after the new reader had done better on development patients. No test score was used to choose a model.
 
@@ -63,7 +63,7 @@ Where it is behind: the highest published score we found on this list is 0.830, 
 
 Two kinds of learning went into the weights.
 
-1. **Pre-training, for the five vision transformers only.** A network learned to rebuild the hidden 90% of unlabelled chest X-rays (a masked autoencoder, 200 epochs, 254,987 pictures, no labels). Only pictures were used.
+1. **Pre-training, for the five vision transformers only.** A network learned to rebuild the hidden 90% of unlabelled chest X-rays (a masked autoencoder, 200 epochs, 254,987 pictures, no labels). Only pictures were used. By mistake, 901 of them are also in the NIH test list.
 2. **Training on labels, for all ten networks.** Every network learned the 15 labels from NIH ChestX-ray14's development part, using the labels NIH made by reading the radiology reports with software.
 
 | Dataset | Used for | Pictures | Licence | Commercial use allowed? |
@@ -79,7 +79,7 @@ The pre-training counts add up to the pool's 254,987 pictures. We resized the pi
 
 **Used only for testing or checking, not to train these weights**
 
-- **NIH ChestX-ray14, official test list.** 25,596 pictures. Used to score the model. Its pictures are not in the pre-training pool.
+- **NIH ChestX-ray14, official test list.** 25,596 pictures. Used to score the model. By mistake, 901 of its pictures were also in the pre-training pool, without labels.
 - **ChestX-Det** (Apache-2.0, commercial use allowed). Boxes and outlines drawn by three radiologists on 3,578 NIH pictures. Used only as a check on one fold during development. Credit: Lian et al., "A Structure-Aware Relation Network for Thoracic Diseases Detection and Segmentation", IEEE Transactions on Medical Imaging 2021.
 
 **Looked at, not part of these weights**
@@ -104,7 +104,7 @@ The citations above were read from each source on 2026-10-10 (LICENSING.md keeps
 - **Some findings are read poorly.** The weakest are infiltration (0.7071), pneumonia (0.7267), nodule (0.7544), consolidation (0.7610), atelectasis (0.7747) and pleural thickening (0.7845). The "Abnormal" score is 0.7363.
 - **Rare findings have wide intervals.** Hernia has only 86 test pictures, and its interval runs from 0.8776 to 0.9574. Fibrosis has 435 and pneumonia 555.
 - **The test list has been read three times.** Each later read was allowed only after the new reader improved on development patients, and no test score picked a model. Even so, a list read several times is a weaker test than one read once, by an amount we cannot measure.
-- **The development number is not a clean one.** The vision transformers' pre-training saw the unlabelled pictures of all development patients, including those a network was later scored on. The test list was never in the pre-training pool. Trust the test number.
+- **The development number is not a clean one.** The vision transformers' pre-training saw the unlabelled pictures of all development patients, including those a network was later scored on. The test number is not fully clean either: 901 of the 25,596 test pictures were in that pool too, without their labels. Without those 901 the score is 0.8187 (0.8119 to 0.8249), so they did not raise it.
 - **Different mix of patients.** In the development pictures, 41.6 of every 100 are abnormal. In the test list, 61.5 of every 100 are. The 0.8382 and the 0.8175 are not on the same mix of patients, so do not compare them closely.
 - **No cut-off and no catch rate.** Only AUROC was measured. We cannot say how many abnormal pictures it would catch or how many normal ones it would clear at any setting.
 - **No comparison with radiologists on the same pictures.** The one test that could do it needs labels we are not allowed to use. The published radiologist numbers in the table come from other pictures.

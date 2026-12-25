@@ -31,7 +31,7 @@ An older version, version 1, has its own card: [fracture-detector.md](https://gi
 
 ## How well it does
 
-All scores below are on held-out test pictures, unless a row says otherwise. These are 20% of the patients (GRAZPEDWRI-DX) or 20% of the pictures (FracAtlas), set aside before any model was trained and never used for training or for any choice about the model.
+All scores below are on held-out test pictures, unless a row says otherwise. These are 20% of the patients (GRAZPEDWRI-DX) or 20% of the pictures (FracAtlas), set aside before any model was trained and not used for any choice about the model. One flaw: 33 of the 798 FracAtlas test pictures have a copy among the FracAtlas training pictures (FracAtlas holds some pictures twice). Scored again without those 33, from the saved outputs of the same read, the FracAtlas AUROC is 0.915 (0.881 to 0.944) on the other 765 pictures, against 0.918 with them. The other FracAtlas figures below still include them.
 
 Words used:
 
@@ -89,7 +89,7 @@ The full scorecard, with every number defined in [METRICS_SPEC.md](https://githu
 | Collection | Role | Licence | Commercial use allowed? |
 |---|---|---|---|
 | GRAZPEDWRI-DX v2 (20,327 paediatric wrist radiographs of 6,091 patients, labelled by paediatric radiologists) | Training: 16,157 development pictures of 4,873 patients. Cut-offs fitted on these, out of fold. Test only: 4,170 pictures of 1,218 patients, never trained on | CC BY 4.0 | Yes, with credit |
-| FracAtlas v7 (4,083 musculoskeletal radiographs in its index: hand, leg, hip, shoulder; fracture yes or no, with boxes and masks, from the dataset's authors) | Training: 3,268 development pictures, of which 3,226 could be read. Cut-offs fitted on these, out of fold. Test only: 815 pictures, of which 798 could be read, never trained on | CC BY 4.0 | Yes, with credit |
+| FracAtlas v7 (4,083 musculoskeletal radiographs in its index: hand, leg, hip, shoulder; fracture yes or no, with boxes and masks, from the dataset's authors) | Training: 3,268 development pictures, of which 3,226 could be read. Cut-offs fitted on these, out of fold. Test only: 815 pictures, of which 798 could be read; 33 of the 798 have a copy among the training pictures | CC BY 4.0 | Yes, with credit |
 | NIH ChestX-ray14 (112,120 frontal chest X-rays of 30,805 patients) | Pretraining only. The two sets of networks start from the convolutional trunk of one network of rAidiology's own chest reader. That reader was trained from scratch on pictures from NIH's training and validation list (about 86,000 pictures in all) with NIH's report-mined labels, which NIH says are over 90% accurate. NIH's own test list was not opened. No chest picture was used to train, tune or test the fracture answer | NIH states the images carry no restriction; credit asked | Yes, with credit |
 
 No other collection was used. No ImageNet weights and no other outside pretrained weights were used. The chest reader itself was trained from scratch.

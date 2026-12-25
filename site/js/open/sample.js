@@ -6,7 +6,7 @@
 // It exists because every visitor in the first test arrived without their disc to hand and left
 // without having seen what the page does.
 
-import { restoreFromAddress, openFiles, afterNextDraw, nameBiggestPart } from './viewer.js';
+import { restoreFromAddress, openFiles, takeTurn, afterNextDraw, nameBiggestPart } from './viewer.js';
 
 const SAMPLE = 'sample/sample-ct.zip';
 // The sample's own reading, written by the MCP server's read_ct (tools/build_sample_reading.py): what
@@ -89,13 +89,18 @@ async function loadSample() {
   track.classList.remove('known');
   track.removeAttribute('aria-valuenow');
   document.getElementById('sample-fill').style.inlineSize = '';
+  // Taken before the download: a scan the visitor opens while it runs is the one that stays.
+  const wanted = takeTurn();
   try {
     const reading = fetchReading();
     const blob = await download(SAMPLE);
-    const outlined = await openFiles([{ path: 'sample-ct.zip', file: new File([blob], 'sample-ct.zip') }], CREDIT, reading);
-    document.getElementById('sample-next').hidden = false;
-    if (outlined) showSampleReading();
-    else restoreFromAddress();
+    const outlined = await openFiles([{ path: 'sample-ct.zip', file: new File([blob], 'sample-ct.zip') }], CREDIT, reading, wanted);
+    // null: the visitor stopped it or opened their own scan meanwhile, so nothing of the sample is added.
+    if (outlined !== null) {
+      document.getElementById('sample-next').hidden = false;
+      if (outlined) showSampleReading();
+      else restoreFromAddress();
+    }
     button.textContent = label;
   } catch {
     button.textContent = 'The sample didn\'t load. Try again';
@@ -124,6 +129,7 @@ function start() {
 
 // Your own scan needs a computer: the phone's own share sheet, or a copy, carries the address there. Nothing is collected.
 const OWN_LINK = new URL('open.html', window.location.href).href;
+document.querySelector('.own-scan .addr').textContent = OWN_LINK.replace(/^https?:\/\//, '');
 const shareButton = document.getElementById('send-link');
 const copyButton = document.getElementById('copy-link');
 if (navigator.share) {
@@ -137,7 +143,7 @@ copyButton.addEventListener('click', async () => {
     await navigator.clipboard.writeText(OWN_LINK);
     copyButton.textContent = 'Link copied';
   } catch {
-    copyButton.textContent = 'Copy didn\'t work. Type this page's address';
+    copyButton.textContent = `Copy didn't work. Type ${OWN_LINK.replace(/^https?:\/\//, '')}`;
   }
 });
 

@@ -150,6 +150,18 @@ def measure(img_p, lab_p, mid=None):
             out_levels.append(rec)
 
     res = {"mid_slice": mid, "csf_median": csf_med, "levels": out_levels}
+    voxel_ml = float(zooms[0]) * float(zooms[1]) * float(zooms[2]) / 1000.0
+    res["canal_volume_ml"] = round(float(((lab == 2) | (lab == 1)).sum() * voxel_ml), 3)
+    disc_vols = {}
+    for name, v in present.items():
+        if name.startswith("disc_"):
+            disc_vols[name] = round(float((lab == v).sum() * voxel_ml), 3)
+    if disc_vols:
+        res["disc_volumes_ml"] = disc_vols
+    for rec in out_levels:
+        dname = rec.get("name") or rec.get("level")
+        if dname in disc_vols:
+            rec["disc_volume_ml"] = disc_vols[dname]
     tip = _conus_tip(lab, present)
     if tip is not None:
         res["conus_tip"] = tip

@@ -58,6 +58,7 @@ import numpy as np  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core import fetch, paths  # noqa: E402
+from core.dicom.stacks import MIN_CT_SLICES, stacks  # noqa: E402  one rule, shared with the MCP server
 from core.fetch import log  # noqa: E402
 
 ARCHIVE = os.environ.get("RAIDIOLOGY_ARCHIVE", "E:/rAidiology/archive")
@@ -92,7 +93,6 @@ def shrink_pool():
         if _POOL is None:
             _POOL = concurrent.futures.ProcessPoolExecutor(max_workers=SHRINK_PROCS)
         return _POOL
-MIN_CT_SLICES = 20             # fewer is a scout or a single reformatted slab
 IMAGE_CLASSES = {"CT Image Storage", "Enhanced CT Image Storage", "Computed Radiography Image Storage",
                  "Digital X-Ray Image Storage - For Presentation", "Digital X-Ray Image Storage - For Processing",
                  "Digital Mammography X-Ray Image Storage - For Presentation",
@@ -214,45 +214,6 @@ def header(path):
         if v is not None and v != "":
             out[k] = [str(x) for x in v] if isinstance(v, (list, pydicom.multival.MultiValue)) else str(v)
     return out
-
-
-def stacks(files):
-    """A CT series' slices as evenly spaced stacks: sorted along the slice normal, split where the orientation
-    changes or the step jumps (two passes in one series, a missing slice), so no volume is squashed."""
-    import pydicom  # noqa: PLC0415
-    groups = {}
-    for f in files:
-        d = pydicom.dcmread(f, stop_before_pixels=True, specific_tags=[
-            "ImagePositionPatient", "ImageOrientationPatient", "AcquisitionNumber", "InstanceNumber"])
-        if "ImagePositionPatient" not in d or "ImageOrientationPatient" not in d:
-            continue
-        o = tuple(round(float(x), 3) for x in d.ImageOrientationPatient)
-        n = np.cross(o[:3], o[3:])
-        z = round(float(np.dot(n, [float(x) for x in d.ImagePositionPatient])), 3)
-        groups.setdefault((o, str(d.get("AcquisitionNumber", ""))), []).append((z, int(d.get("InstanceNumber") or 0), f))
-    out = []
-    for slices in groups.values():
-        # the same position twice (two passes under one acquisition number): the k-th slice at each position,
-        # in instance order, goes to the k-th stack
-        slices.sort()
-        seen = {}
-        layers = {}
-        for z, _, f in slices:
-            k = seen.get(z, 0)
-            seen[z] = k + 1
-            layers.setdefault(k, []).append((z, f))
-        for layer in layers.values():
-            if len(layer) < 2:
-                continue
-            step = float(np.median(np.diff([z for z, _ in layer])))
-            run = [layer[0][1]]
-            for (a, _), (b, f) in zip(layer, layer[1:]):
-                if step <= 0 or abs((b - a) - step) > 0.25 * step:
-                    out.append(run)
-                    run = []
-                run.append(f)
-            out.append(run)
-    return sorted((r for r in out if len(r) >= MIN_CT_SLICES), key=len, reverse=True)
 
 
 def ct_copy(files, base):

@@ -1,6 +1,6 @@
 """Check the live Hugging Face repositories against a release record, as a stranger and as the owner.
 
-For each repository in the record (default: the newest records/models/manifest-*-huggingface.jsonl): it is public,
+For each repository in the record (default: the newest records/models/manifest-*-huggingface.jsonl): it is private,
 its gate is manual for a paid card (Schedule A) and automatic for a free one, it holds exactly the record's files
 with the same bytes and, for every large file, the same sha256, and a download without a login is refused (401/403).
 Exit 1 if any repository fails. Run after every upload:
@@ -45,9 +45,9 @@ for card in cards:
         urllib.request.urlopen(urllib.request.Request(f"https://huggingface.co/{repo}/resolve/main/{probe}", method="HEAD")); stranger = "OPEN"
     except urllib.error.HTTPError as e:
         stranger = str(e.code)
-    ok = not (missing or extra or wrong) and gate_ok and not info.private and stranger in ("401", "403")
+    ok = not (missing or extra or wrong) and gate_ok and info.private and stranger in ("401", "403")
     bad += not ok
-    print(f"{card:<20} {'OK ' if ok else 'BAD'} public={not info.private} gate={info.gated} files={len(weights)}/{len(exp)} "
+    print(f"{card:<20} {'OK ' if ok else 'BAD'} private={info.private} gate={info.gated} files={len(weights)}/{len(exp)} "
           f"same-fingerprint={len(exp) - len(wrong) - len(missing)} (json by size: {len(unhashed)}) stranger={stranger}"
           + (f" missing={missing[:3]} extra={extra[:3]} wrong={wrong[:3]}" if (missing or extra or wrong) else ""))
 sys.exit(1 if bad else 0)

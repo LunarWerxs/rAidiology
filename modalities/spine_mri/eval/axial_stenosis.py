@@ -44,8 +44,8 @@ from foramen import (assign_split, confusion, dicom_info, frame_of, map_box, nei
                      png_size, qwk_conf)
 
 ROOT = os.environ.get("RAIDIOLOGY_AXIAL_ROOT",
-                      "D:/NEWProjects/active/rAidiology/Datasets/public/lumbar-axial-stenosis-firat/"
-                      "Medical_Lumbar_Spine_3D_Axial_MRI_Dataset V0.1")
+                      os.path.join(paths.DATASETS, "public", "lumbar-axial-stenosis-firat",
+                                   "Medical_Lumbar_Spine_3D_Axial_MRI_Dataset V0.1"))
 OUT = os.path.join(paths.WORK, "eval", "spine_mri", "axial_stenosis")
 LEVELS = ["L1-L2", "L2-L3", "L3-L4", "L4-L5", "L5-S1"]
 STRUCTS = ["CCS", "LLS", "RLS", "LFS", "RFS"]

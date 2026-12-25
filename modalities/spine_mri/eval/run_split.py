@@ -20,7 +20,6 @@ import match  # noqa: E402
 import prepare  # noqa: E402
 from spider import guard_test  # noqa: E402
 import rules  # noqa: E402
-from tss import segment_chunked  # noqa: E402
 
 TSS_DATA = os.path.join(paths.WORK, "tss_data")
 EVAL = os.path.dirname(prepare.WORK)
@@ -34,19 +33,23 @@ def collect():
     print("predictions.csv:", len(df), "rows from", [os.path.basename(p) for p in parts])
 
 
-def main(split, skip_tss=False, skip_prepare=False):
+def main(split, skip_tss=False, skip_prepare=False, localisation="tss"):
     guard_test(split)
     t0 = time.time()
     if not skip_prepare:
         prepare.main(split)
     print(f"[{time.time() - t0:.0f}s] prepared", flush=True)
     base = os.path.join(prepare.WORK, split)
-    if not skip_tss:
+    if not skip_tss and localisation == "tss":
+        from tss import segment_chunked  # noqa: PLC0415  lazy import so RAIDIOLOGY_NO_TSS=1 works
         t2 = os.path.join(base, "t2")
         segment_chunked(t2, os.path.join(base, "tss"), TSS_DATA)
         print(f"[{time.time() - t0:.0f}s] TotalSpineSeg done on {len(os.listdir(t2))} volumes", flush=True)
-    match.main(split)
-    rules.main(split)
+    elif localisation in ("finder", "outliner"):
+        print(f"[{time.time() - t0:.0f}s] localisation={localisation} (TSS skipped)", flush=True)
+    if os.path.isdir(os.path.join(base, "tss")):
+        match.main(split)
+        rules.main(split)
     collect()
     print(f"[{time.time() - t0:.0f}s] {split} finished", flush=True)
 
@@ -55,4 +58,8 @@ if __name__ == "__main__":
     if "--collect-only" in sys.argv:
         collect()
     else:
-        main(sys.argv[1], "--skip-tss" in sys.argv, "--skip-prepare" in sys.argv)
+        loc = "tss"
+        if "--localisation" in sys.argv:
+            loc = sys.argv[sys.argv.index("--localisation") + 1]
+        skip_tss = ("--skip-tss" in sys.argv) or (os.environ.get("RAIDIOLOGY_NO_TSS") == "1")
+        main(sys.argv[1], skip_tss, "--skip-prepare" in sys.argv, localisation=loc)

@@ -14,12 +14,15 @@ const SPINAL = /^(C[1-7]|T([1-9]|1[0-2])|L[1-5]|sacrum)$/;
  * @param hidden   level names shown by the patient's own meshes (C1..L5, S1); the reference
  *                 skeleton's copies of those are hidden so the real ones read clearly
  */
-export async function loadSkeleton(spine, hidden = [], { url = 'data/models/skeleton.glb' } = {}) {
+export async function loadSkeleton(spine, hidden = [], { sex = 'male', url, infoUrl } = {}) {
+  const s = sex === 'female' ? 'female' : 'male';
+  const glbUrl = url || (s === 'female' ? 'data/models/skeleton-female.glb' : 'data/models/skeleton.glb');
+  const metaUrl = infoUrl || (s === 'female' ? 'data/models/skeleton-female.json' : 'data/models/skeleton.json');
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
   const [info, gltf] = await Promise.all([
-    fetch('data/models/skeleton.json').then((r) => { if (!r.ok) throw new Error('skeleton.json'); return r.json(); }),
-    loader.loadAsync(url),
+    fetch(metaUrl).then((r) => { if (!r.ok) throw new Error(metaUrl); return r.json(); }),
+    loader.loadAsync(glbUrl),
   ]);
   const group = new THREE.Group();
   group.name = 'skeleton';

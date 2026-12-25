@@ -38,9 +38,24 @@ SEED = 20261001
 PUBLIC = os.path.join(paths.DATASETS, "public")
 NAME = "totalsegmentator-v300"
 
+def _default_ts_root():
+    env = os.environ.get("TOTALSEGMENTATOR_ROOT")
+    if env:
+        return env
+    for rel in (
+        os.path.join("totalsegmentator-v300", "Totalsegmentator_dataset_v300"),
+        os.path.join("totalsegmentator-v3", "Totalsegmentator_dataset_v300"),
+        "totalsegmentator-v3",
+        "totalsegmentator-v300",
+    ):
+        cand = os.path.join(PUBLIC, rel)
+        if os.path.exists(os.path.join(cand, "meta.csv")):
+            return cand
+    return os.path.join(PUBLIC, "totalsegmentator-v300", "Totalsegmentator_dataset_v300")
+
+
 SET = {
-    "root": os.environ.get("TOTALSEGMENTATOR_ROOT",
-                           os.path.join(PUBLIC, "totalsegmentator-v300", "Totalsegmentator_dataset_v300")),
+    "root": _default_ts_root(),
     "index": ("meta.csv", "utf-8-sig", ";"),
     "key": "image_id",
     "patient": None,                      # not published: the scan is its own unit

@@ -23,21 +23,29 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(HERE, "eval"))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, HERE)
+from labels import read_run  # noqa: E402
 
 PLAIN = {"herniation": "herniation", "narrowing": "narrowing", "bulging": "bulge", "spondylolisthesis": "slipped vertebra",
          "up_endplate": "upper endplate change", "low_endplate": "lower endplate change", "modic": "Modic change"}
 DRAWS, SEED = 1000, 0
 
 
-def headline(method):
-    """Pfirrmann exact agreement on the held-out test split, tss localisation, from SCORECARD.md."""
+def headline(method, localisations=("finder", "outliner", "tss")):
+    """Pfirrmann exact agreement on the held-out test split, preferring commercial-clean localisation."""
     card = open(os.path.join(HERE, "eval", "SCORECARD.md"), encoding="utf-8").read()
-    pat = rf"\| test \| pfirrmann \| exact \| {method} \| tss \| (\d+) \| (\d+) \| ([\d.]+) \| ([\d.]+) \| ([\d.]+) \| \d+ \|"
-    m = re.search(pat, card)
+    m = None
+    loc_used = None
+    for loc in localisations:
+        pat = rf"\| test \| pfirrmann \| exact \| {method} \| {loc} \| (\d+) \| (\d+) \| ([\d.]+) \| ([\d.]+) \| ([\d.]+) \| \d+ \|"
+        m = re.search(pat, card)
+        if m:
+            loc_used = loc
+            break
     if not m:
         return None
     n_discs, n_pts, v, lo, hi = int(m.group(1)), int(m.group(2)), float(m.group(3)), float(m.group(4)), float(m.group(5))
-    return {"n_scans": n_pts, "n_discs": n_discs,
+    return {"n_scans": n_pts, "n_discs": n_discs, "localisation": loc_used,
             "headline": {"item": "pfirrmann", "metric": "exact", "value": v, "ci": [lo, hi],
                          "text": f"rAidiology's disc model (its grades are in Levels) was tested on {n_pts} "
                                  f"expert-graded scans it never trained on: it gave the same disc-drying grade "
@@ -89,12 +97,23 @@ def write_shipped(work, version, grades_fn=read_patient):
             os.remove(out)
         print("No grader shipped (final evaluation:", state.get("ship", "not run"), "); no specialist data.")
         return None
+    # the held-out numbers belong to the grader they were measured on; before final_eval.py recorded it, that was v1
+    scored = state.get("grader_versions", [1])
+    if scored != [version]:
+        if os.path.exists(out):
+            os.remove(out)
+        print(f"Grader v{version} was not scored on the held-out test (scored: {', '.join(f'v{v}' for v in scored)}); "
+              "no specialist data.")
+        return None
     levels, rows = pick_levels(grades_fn(work, version))
     sc = headline("grader")
+    perm = ("Commercial-clean (rAidiology outliner/finder)"
+            if sc and sc.get("localisation") in ("finder", "outliner")
+            else "TSS weights: permission pending")
     sc.update(method=f"rAidiology disc grader v{version}", split="held-out test, SPIDER",
-              permission="TSS weights: permission pending", source="modalities/spine_mri/eval/SCORECARD.md")
+              permission=perm, source="modalities/spine_mri/eval/SCORECARD.md")
     not_blind = is_not_blind()
-    json.dump({"method": sc["method"], "not_blind": not_blind, "levels": levels, "scorecard": sc,
+    json.dump({"run": read_run(work).get("run"), "method": sc["method"], "not_blind": not_blind, "levels": levels, "scorecard": sc,
                "comparison": {"model_label": "Specialist model" + (" (not blind)" if not_blind else ""), "rows": rows}},
               open(out, "w", encoding="utf-8"), indent=1)
     print("wrote", out, json.dumps(levels, indent=1))
@@ -173,7 +192,7 @@ def write_dev(work, version, grades, card):
     out = os.path.join(work, "specialist_dev.json")
     levels, rows = pick_levels(grades)
     not_blind = is_not_blind()
-    json.dump({"method": card["method"], "not_blind": not_blind, "levels": levels, "dev_scorecard": card,
+    json.dump({"run": read_run(work).get("run"), "method": card["method"], "not_blind": not_blind, "levels": levels, "dev_scorecard": card,
                "comparison": {"model_label": "Newer model, in development" + (" (not blind)" if not_blind else ""), "rows": rows}},
               open(out, "w", encoding="utf-8"), indent=1)
     print("wrote", out, json.dumps(levels, indent=1))

@@ -9,6 +9,15 @@ from scipy import ndimage
 
 from labels import NAMES
 
+
+def _font(size):
+    """Arial where it is installed (Windows), else Pillow's own font."""
+    try:
+        return ImageFont.truetype("arial.ttf", size)
+    except OSError:
+        return ImageFont.load_default()
+
+
 img_p, lab_p, out = sys.argv[1:4]
 slices = [int(s) for s in sys.argv[4:]]
 img = np.asarray(nib.load(img_p).dataobj).astype(np.float32)
@@ -19,13 +28,6 @@ rng = np.random.default_rng(3)
 colors = {k: tuple(int(c) for c in rng.integers(80, 255, 3)) for k in NAMES}
 colors[1], colors[2] = (255, 215, 0), (0, 255, 255)
 tiles = []
-
-def _font(size):
-    """Arial where it is installed (Windows), else Pillow's own font."""
-    try:
-        return ImageFont.truetype("arial.ttf", size)
-    except OSError:
-        return ImageFont.load_default()
 
 for s in slices:
     # nibabel array is (i=col, j=row, k=slice) for these sagittal files; show as row x col

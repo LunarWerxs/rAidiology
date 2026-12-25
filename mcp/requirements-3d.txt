@@ -1,0 +1,6 @@
+# 3D models from a label volume (build_3d_meshes)
+numpy
+nibabel
+scipy
+scikit-image
+trimesh

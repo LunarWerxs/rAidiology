@@ -66,7 +66,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(HERE))))
 import froc  # noqa: E402
 import lung_prepare as lp  # noqa: E402
 import nodule  # noqa: E402
-from core import card, ledger, paths, polite  # noqa: E402
+from core import card, ckpt, ledger, paths, polite  # noqa: E402
 
 DEV = nodule.DEV
 CFG = {
@@ -204,10 +204,13 @@ class Batches:
     """The batches of CubeStream, built by cfg["workers"] worker processes (0 builds them in this one)."""
 
     def __init__(self, scans, cfg, seed, start=0):
-        kw = {"prefetch_factor": cfg["prefetch"]} if cfg["workers"] else {}
+        # RAIDIOLOGY_LOADERS: the GPU fleet's bank agent gives each card its share of the box's CPUs (workers is not in
+        # the fingerprint: a batch is built from the seed and its index alone, whichever worker builds it)
+        workers = int(os.environ.get("RAIDIOLOGY_LOADERS") or cfg["workers"])
+        kw = {"prefetch_factor": cfg["prefetch"]} if workers else {}
         self.loader = DataLoader(CubeStream(scans, cfg, seed, start, nodule.CUBE), batch_size=None,
-                                 num_workers=cfg["workers"], collate_fn=_as_tensors,
-                                 persistent_workers=cfg["workers"] > 0, pin_memory=DEV.type == "cuda", **kw)
+                                 num_workers=workers, collate_fn=_as_tensors,
+                                 persistent_workers=workers > 0, pin_memory=DEV.type == "cuda", **kw)
         self.it = iter(self.loader)
 
     def get(self):
@@ -225,10 +228,13 @@ class Feed:
     def __init__(self, batches):
         self.batches = batches
         self.side = torch.cuda.Stream() if DEV.type == "cuda" else None
+        self.waited = 0.0                     # seconds blocked on the loaders: "saturated" is measured, not guessed
         self.ahead = self._fetch()
 
     def _fetch(self):
+        t = time.time()
         cpu = self.batches.get()
+        self.waited += time.time() - t
         if self.side is None:
             return tuple(t.to(DEV) for t in cpu), None
         with torch.cuda.stream(self.side):
@@ -422,12 +428,13 @@ def train_net(scans, cfg, seed, tag, partial=None, fingerprint=None, stop_at=Non
     batches = Batches(scans, cfg, seed, start)
     feed = Feed(batches)
     pace = polite.Pace()
+    every = ckpt.Every()      # a save on the clock too (RAIDIOLOGY_SAVE_EVERY_S; 150 s on a fleet box) and on a Spot notice
     if DEV.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
     torch.backends.cudnn.benchmark = True
     t0 = block = log_t = time.time()
     t0 -= prior_secs                                       # seconds trained add up across a resume
-    running, seen, step = 0.0, 0, start
+    running, seen, step, waited_at = 0.0, 0, start, 0.0
     try:
         for step in range(start + 1, cfg["steps"] + 1):
             batch = feed.next()
@@ -448,20 +455,23 @@ def train_net(scans, cfg, seed, tag, partial=None, fingerprint=None, stop_at=Non
             if step % cfg["log_every"] == 0 or step == cfg["steps"]:
                 running = float(running)
                 now = time.time()
-                print("  %s step %d of %d, loss %.4f, %.1f s per 100 steps, using %.0f%% of the card"
-                      % (tag, step, cfg["steps"], running / seen, 100 * (now - log_t) / seen, 100 * pace.used()),
-                      flush=True)
+                print("  %s step %d of %d, loss %.4f, %.1f s per 100 steps, using %.0f%% of the card, %.0f%% of the "
+                      "time waiting for batches" % (tag, step, cfg["steps"], running / seen, 100 * (now - log_t) / seen,
+                                                    100 * pace.used(), 100 * (feed.waited - waited_at) /
+                                                    max(now - log_t, 1e-9)), flush=True)
+                waited_at = feed.waited
                 if led is not None:
                     pre = "" if fold is None else "fold%d." % fold
                     led.point(pre + "train.loss@step", step, running / seen)
                     led.point(pre + "lr", step, opt.param_groups[0]["lr"])
                 log_t, running, seen = now, 0.0, 0
-            if partial and (step % cfg["save_every"] == 0 or step == stop_at) and step < cfg["steps"]:
+            if partial and (step % cfg["save_every"] == 0 or step == stop_at or every.due()) and step < cfg["steps"]:
                 peak_now = max(prior_peak, torch.cuda.max_memory_allocated() / 2 ** 30) if DEV.type == "cuda" else float("nan")
                 torch.save({"state": net.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
                             "step": step, "seconds": time.time() - t0, "peak_gb": peak_now,
                             "fingerprint": fingerprint}, partial + ".tmp")
                 os.replace(partial + ".tmp", partial)
+                every.mark()
             if step == stop_at:
                 break
     finally:

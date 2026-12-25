@@ -623,6 +623,38 @@ def landmark_fold_checks():
     print("corners_refine landmark_fold checks ok")
 
 
+def compute_joint_slip(upper_corners_xy, lower_corners_xy, px_to_mm=1.0, view="LA"):
+    """Compute spondylolisthesis slip between adjacent vertebral endplates.
+
+    Args:
+        upper_corners_xy: array-like (4, 2) [sup_ant, sup_post, inf_ant, inf_post] in px.
+        lower_corners_xy: array-like (4, 2) [sup_ant, sup_post, inf_ant, inf_post] in px.
+        px_to_mm: isotropic pixel spacing in mm/px.
+        view: "LA" (anteroposterior slip) or "AP" (lateral listhesis).
+    Returns:
+        dict with slip_mm, slip_pct, meyerding_grade (0-5), and view.
+    """
+    u = np.asarray(upper_corners_xy, dtype=np.float64)
+    l = np.asarray(lower_corners_xy, dtype=np.float64)
+    if view == "AP":
+        u_mid = 0.5 * (u[2] + u[3])
+        l_mid = 0.5 * (l[0] + l[1])
+        width = float(np.linalg.norm(l[1] - l[0]))
+        slip_px = float(abs(u_mid[0] - l_mid[0]))
+    else:
+        u_post = u[3]
+        l_ant, l_post = l[0], l[1]
+        vec = l_ant - l_post
+        width = float(np.linalg.norm(vec))
+        axis = vec / max(width, 1e-6)
+        slip_px = float(np.dot(u_post - l_post, axis))
+    slip_mm = slip_px * float(px_to_mm)
+    slip_pct = 100.0 * slip_px / max(width, 1e-6)
+    ap = abs(slip_pct)
+    grade = 0 if ap < 1.0 else (1 if ap <= 25.0 else (2 if ap <= 50.0 else (3 if ap <= 75.0 else (4 if ap <= 100.0 else 5))))
+    return {"slip_mm": round(slip_mm, 2), "slip_pct": round(slip_pct, 2), "meyerding_grade": grade, "view": view}
+
+
 def selftest():
     """CPU, synthetic tiny films, under a minute: python corners_refine.py selftest (CUDA_VISIBLE_DEVICES empty)."""
     import shutil

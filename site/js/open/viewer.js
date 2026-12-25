@@ -6,9 +6,11 @@
 
 import { listen } from '../lifetime.js';
 import { fromDataTransfer, fromDirectoryHandle, fromFileList, expand } from './collect.js';
-import { isDicom, readDataset, describe, decodeFrame, autoWindow, rescale } from './dicom.js';
+import { isDicom, readDataset, describeFrames, decodeFrame, autoWindow, rescale } from './dicom.js';
 import { scanOpened } from './donate.js';
 import { parse as parseReading, attach as attachReading, looksLikeFindings, decodePath } from './findings.js';
+import { volumeBuilder, sliceVolume, stackProblem, planeName, planeCount } from './mpr.js';
+import { createLocal3DViewer } from './viewer3d.js';
 
 // Decoded frames kept at once, by size rather than count: a 512x512 CT slice kept as its own 16-bit
 // numbers is 0.5 MB, so this holds about 190 of them, and a colour frame kept as floats far fewer.
@@ -17,6 +19,8 @@ const MAX_CACHED_BYTES = 96 * 1024 * 1024;
 const MIN_CACHED_FRAMES = 8;
 // Slices decoded ahead of the visitor, in the direction they are moving, plus one behind.
 const PREFETCH_AHEAD = 3;
+// Slices read and decoded at once while the sagittal and coronal volume is built.
+const VOLUME_READS = 8;
 
 const el = (id) => document.getElementById(id);
 
@@ -49,11 +53,18 @@ const state = {
   zoom: 1,
   panX: 0,
   panY: 0,
-  cancelled: false,
+  manyFrames: null,                 // the last file of many frames that was read: { load, parsed }
+  opening: null,                    // the scan being opened: { cancelled } is its own stop signal
+  asked: 0,                         // counts what the visitor asked to open, so a slow folder cannot land late
+  planeNote: '',                    // why the sagittal and coronal views could not be built
+  planeAsked: 0,                    // counts presses of the view buttons, so only the last one is followed
   reading: null,                    // the parsed reading file, when one has been opened
   readingSeries: -1,                // which loaded series it turned out to be about
   outlines: new Map(),              // slice index -> [structure, path] pairs, for a labeller's reading
+  measures: new Map(),              // slice index -> measure overlay object (spine X-ray)
+  heatmaps: new Map(),              // slice index -> finding[] with optional `where` grid
   pointedAt: -1,                    // the outlined structure under the pointer, or -1
+  unmatched: '',                    // what to say about findings on pictures that aren't open
   spotlight: -1,                    // the structure a name in the list is asking about (the others dim), or -1
   listChosen: -1,                   // the structure whose row was tapped, or -1
   ribsOpen: false,                  // whether the Ribs row of the list shows each rib
@@ -61,6 +72,11 @@ const state = {
   chosen: -1,                       // the part whose row the visitor tapped, or -1
   view: null,                       // where the last picture was drawn: { x0, y0, fit, dpr }
   showMarks: true,
+  plane: 'stack',                   // 'stack' (the scan's own pictures) | 'axial' | 'sagittal' | 'coronal' | '3d'
+  volume: null,                     // lazy 3D slab built on first non-axial switch
+  volumeSeries: -1,
+  viewer3d: null,
+  hasMesh: false,                   // a 3D shape file has been opened
 };
 
 function show(id, on) {
@@ -179,19 +195,28 @@ async function readHeader(f) {
   return parseBytes(await f.load());
 }
 
+// A slice's file, read and parsed. A file of many frames is kept for its other frames, the last one only, so
+// stepping through it does not read or unpack the whole of it again for each picture.
+function readSlice(slice) {
+  const read = () => Promise.resolve(slice.load()).then(parseBytes);
+  if (slice.frame === undefined) return read();
+  if (!state.manyFrames || state.manyFrames.load !== slice.load) state.manyFrames = { load: slice.load, parsed: read() };
+  return state.manyFrames.parsed;
+}
+
 // One slice's picture: its bytes read (or unpacked) now, parsed, and decoded.
 async function decodeSlice(slice) {
-  let bytes;
+  let parsed;
   try {
-    bytes = await slice.load();
+    parsed = await readSlice(slice);
   } catch (err) {
+    state.manyFrames = null;                      // a failed read is tried again, not remembered
     return { unreadable: String(err && err.message ? err.message : err).replace(/\.$/, '') };
   }
-  const parsed = parseBytes(bytes);
   // Its head parsed when it was opened; the whole of it can still be damaged past the head.
   if (!parsed.ds) return { unreadable: 'it\'s damaged past its first few kilobytes' };
   try {
-    return await decodeFrame(parsed.ds, 0);
+    return await decodeFrame(parsed.ds, slice.frame || 0);
   } catch {
     return { unreadable: 'its pixels are damaged' };
   }
@@ -201,6 +226,12 @@ function forgetFrames() {
   state.generation += 1;
   state.frames.clear();
   state.loading.clear();
+  state.manyFrames = null;
+  state.volume = null;
+  state.volumeSeries = -1;
+  state.plane = 'stack';
+  state.planeNote = '';
+  if (state.viewer3d) state.viewer3d.stop();
 }
 
 // `credit` is set only for the sample scan: the line that says whose pictures these are, so nobody
@@ -210,7 +241,10 @@ function resetForOpen(credit) {
   scanOpened(null);
   state.credit = credit;
   titleFor(credit);
-  state.cancelled = false;
+  stopOpening();
+  state.opening = { cancelled: false };
+  // Their own scan, chosen while the sample was still downloading, must not sit behind its loading screen.
+  if (!credit) document.documentElement.classList.add('sample-done');
   state.series = [];
   state.problems = [];
   state.current = null;
@@ -229,6 +263,11 @@ function resetForOpen(credit) {
   show('viewer', false);
   show('problems', false);
   el('start-over').hidden = false;
+}
+
+/** Tell the scan being opened, if any, to stop. Whatever it still finishes is ignored. */
+function stopOpening() {
+  if (state.opening) state.opening.cancelled = true;
 }
 
 function setCreditLine(line, credit) {
@@ -253,26 +292,32 @@ const LATE = Symbol('late');
 // the visitor sees already has its outlines on it. Returns { late }: the promise again when it was too slow.
 async function handleFiles(entries, credit = null, readingFile = null) {
   resetForOpen(credit);
+  const job = state.opening;
+  // Stopped, or another scan was opened since: nothing here may touch the page any more.
+  const live = () => job === state.opening && !job.cancelled;
 
   let read;
   try {
     read = await expand(entries, (done, total, path, zip) => {
+      if (!live()) return false;
       // Inside a ZIP the count is of the files it holds, so the words never show a fraction.
       progress(zip ? `Unpacking ${zip.unpacked} of ${plural(zip.of, 'file')} from the ZIP…`
         : `Reading ${done} of ${plural(total, 'file')}…`, done, total);
-      return !state.cancelled;
+      return true;
     });
   } catch (err) {
+    if (!live()) return null;
     progress(String(err && err.message ? err.message : err), 0, 0);
     el('progress-fill').style.width = '0%';
     return;
   }
-  if (state.cancelled) { show('progress', false); return; }
+  if (!live()) return null;
   for (const s of read.skipped || []) problem(s.path, s.why);
 
-  const bySeries = await sortIntoSeries(read);
-  if (!bySeries) return;
-  const series = await buildSeries(bySeries, read);
+  const bySeries = await sortIntoSeries(read, live);
+  if (!bySeries) return null;
+  const series = await buildSeries(bySeries, read, live);
+  if (!series) return null;
   series.sort((a, b) => (a.info.seriesNumber ?? 1e9) - (b.info.seriesNumber ?? 1e9));
   state.series = series;
 
@@ -282,7 +327,7 @@ async function handleFiles(entries, credit = null, readingFile = null) {
     const got = await Promise.race([readingFile, new Promise((r) => setTimeout(r, READING_WAIT_MS, LATE))]);
     if (got === LATE) late = readingFile;
     else if (got) await loadReading(got);
-    if (state.cancelled) { show('progress', false); return null; }
+    if (!live()) return null;
   }
 
   show('progress', false);
@@ -296,7 +341,7 @@ async function handleFiles(entries, credit = null, readingFile = null) {
 }
 
 // Read each file's header and group the usable pictures by series. Null when the reading was cancelled.
-async function sortIntoSeries(read) {
+async function sortIntoSeries(read, live) {
   const bySeries = new Map();
   let checked = 0;
   for (const f of read.files) {
@@ -304,23 +349,29 @@ async function sortIntoSeries(read) {
     if (checked % 200 === 0) {
       progress(`Looking at ${checked} of ${read.files.length} files…`, checked, read.files.length);
       await new Promise((r) => setTimeout(r, 0));
-      if (state.cancelled) { show('progress', false); return null; }
+      if (!live()) return null;
     }
     let header;
     try {
       header = await readHeader(f);
     } catch (err) {
+      if (!live()) return null;
       problem(f.path, `wouldn't open: ${String(err && err.message ? err.message : err).replace(/\.$/, '')}.`);
       continue;
     }
+    if (!live()) return null;
     const picked = pictureOf(f, header);
     if (!picked) continue;
-    const { ds, info } = picked;
+    const { ds, infos } = picked;
+    const info = infos[0];
     const key = info.seriesUid;
     if (!bySeries.has(key)) bySeries.set(key, { info, slices: [], transferSyntaxName: ds.transferSyntaxName });
     // The parsed header is let go here: what is kept is the description and the way back to the
     // pixels, so 500 open files cost their descriptions and not their bytes.
-    bySeries.get(key).slices.push({ info, path: f.path, load: f.load });
+    const { slices } = bySeries.get(key);
+    if (infos.length === 1) slices.push({ info, path: f.path, load: f.load });
+    else infos.forEach((own, frame) => slices.push({ info: own, path: f.path, load: f.load, frame }));
+    if (info.numberOfFrames > infos.length) problem(f.path, `holds ${info.numberOfFrames} pictures. Only the first ${infos.length} are shown.`);
   }
   return bySeries;
 }
@@ -330,18 +381,19 @@ function pictureOf(f, header) {
   if (header.notDicom) { problem(f.path, 'isn\'t a DICOM file, so it was skipped.'); return null; }
   if (header.broken) { problem(f.path, 'looks like a DICOM file but wouldn\'t open.'); return null; }
   const { ds } = header;
-  const info = describe(ds);
-  if (!info.rows || !info.cols) { problem(f.path, 'holds no picture. It may be a report or an index.'); return null; }
-  return { ds, info };
+  const infos = describeFrames(ds);
+  if (!infos[0].rows || !infos[0].cols) { problem(f.path, 'holds no picture. It may be a report or an index.'); return null; }
+  return { ds, infos };
 }
 
 // Order each series' slices and decode its first picture. Series that cannot be opened are reported.
-async function buildSeries(bySeries, read) {
+async function buildSeries(bySeries, read, live) {
   progress('Sorting the pictures into sets…', read.files.length, read.files.length);
   const series = [];
   for (const s of bySeries.values()) {
     s.orderedBy = orderSlices(s.slices);
     const frame = await decodeSlice(s.slices[0]);
+    if (!live()) return null;
     if (frame.unreadable) {
       problem(s.slices[0].path, `wouldn't open: ${frame.unreadable}.`);
       continue;
@@ -360,7 +412,7 @@ async function buildSeries(bySeries, read) {
 async function wholeFiles() {
   const files = [];
   for (const s of state.series) {
-    for (const slice of s.slices) files.push({ name: slice.path, bytes: await slice.load() });
+    for (const slice of s.slices) if (!slice.frame) files.push({ name: slice.path, bytes: await slice.load() });
   }
   return files;
 }
@@ -412,6 +464,8 @@ function clearReading() {
   state.readingSeries = -1;
   state.outlines = new Map();
   state.measures = new Map();
+  state.heatmaps = new Map();
+  state.unmatched = '';
   state.pointedAt = -1;
   state.chosen = -1;
   state.listChosen = -1;
@@ -496,7 +550,7 @@ async function attachFile(file) {
     readingProblem(String(err && err.message ? err.message : err));
     return;
   }
-  const { seriesIndex, outlines, measures } = await attachReading(doc, series);
+  const { seriesIndex, outlines, measures, heatmaps, unmatched } = await attachReading(doc, series);
   if (state.series !== series) return;            // another scan was opened while this was read
   if (seriesIndex < 0) {
     readingProblem('That outline file belongs to a different scan. Open the one it was made from, or choose another file.');
@@ -506,7 +560,12 @@ async function attachFile(file) {
   state.readingSeries = seriesIndex;
   state.outlines = outlines;
   state.measures = measures;
+  state.heatmaps = heatmaps || new Map();
   state.palette = buildPalette(doc, outlines);
+  state.unmatched = unmatchedNote(unmatched);
+  state.problems = state.problems.filter((p) => !p.fromReading);
+  if (unmatched) state.problems.push({ what: file.name, why: state.unmatched, fromReading: true });
+  renderProblems();
   state.showMarks = true;
   el('finding').dataset.sig = '';
   forgetPointing();
@@ -528,6 +587,8 @@ function forgetPointing() {
   el('name-tip').hidden = true;
 }
 
+const unmatchedNote = (n) => (n ? `has ${plural(n, 'finding')} about pictures that aren't open here, so ${n === 1 ? 'it isn\'t' : 'they aren\'t'} shown.` : '');
+
 function renderReading() {
   const out = el('reading-out');
   out.replaceChildren();
@@ -538,6 +599,12 @@ function renderReading() {
     ? `${names.length} structure${names.length === 1 ? '' : 's'} outlined across ${state.outlines.size} slice${state.outlines.size === 1 ? '' : 's'}. ${mouseDevice() ? 'Point at one' : 'Tap one'} to see its name.`
     : 'This file has no outlines for the slices open here.';
   out.append(p);
+  if (state.unmatched) {
+    const left = document.createElement('p');
+    left.className = 'reading-bad';
+    left.textContent = `This file ${state.unmatched}`;
+    out.append(left);
+  }
   out.hidden = false;
   showReadingBox();
 }
@@ -733,8 +800,8 @@ function pointAt(clientX, clientY, above = false, choose = false) {
   const v = state.view;
   if (!v || !state.reading || !state.reading.outlines) { tip.hidden = true; return; }
   const rect = el('canvas').getBoundingClientRect();
-  const x = ((clientX - rect.left) * v.dpr - v.x0) / v.fit;
-  const y = ((clientY - rect.top) * v.dpr - v.y0) / v.fit;
+  const x = ((clientX - rect.left) * v.dpr - v.x0) / v.fx;
+  const y = ((clientY - rect.top) * v.dpr - v.y0) / v.fy;
   let s = structureAt(x, y);
   if (s < 0 && above) s = nearestStructure(x, y, (FINGER_PX * v.dpr) / v.fit);
   if (choose) {
@@ -837,7 +904,7 @@ function choosePart(s) {
  * follow one organ through the scan. Otherwise the choice is let go and the caption says how to name one. */
 function followChoice() {
   const s = state.chosen;
-  const here = s >= 0 && state.current === state.readingSeries && (state.outlines.get(state.slice) || []).some(([k]) => k === s);
+  const here = s >= 0 && state.plane === 'stack' && state.current === state.readingSeries && (state.outlines.get(state.slice) || []).some(([k]) => k === s);
   if (!here) { forgetPointing(); return; }
   state.pointedAt = s;
   state.spotlight = state.listChosen;
@@ -848,7 +915,7 @@ const RIB = /^(left|right) rib (\d+)$/;
 const pathCache = new Map();               // path text -> its points, decoded once
 
 function outlinesForSlice() {
-  if (state.current !== state.readingSeries || !state.showMarks) return [];
+  if (state.plane !== 'stack' || state.current !== state.readingSeries || !state.showMarks) return [];
   return state.outlines.get(state.slice) || [];
 }
 
@@ -858,7 +925,7 @@ function outlinesForSlice() {
 function overlayOutlines(canvas, view, paths, dpr) {
   if (!paths.length) return [];
   const ctx = canvas.getContext('2d');
-  const { x0, y0, fit } = view;
+  const { x0, y0, fx, fy } = view;
   const drawn = new Set();
   ctx.save();
   ctx.lineJoin = 'round';
@@ -873,8 +940,8 @@ function overlayOutlines(canvas, view, paths, dpr) {
     ctx.globalAlpha = state.spotlight >= 0 && state.spotlight === focus && !pointed ? 0.35 : 1;
     const width = Math.max(1, (pointed ? (state.pulse && s === state.chosen ? 5 : 3) : 1.25) * dpr);
     ctx.beginPath();
-    ctx.moveTo(x0 + p[0] * fit, y0 + p[1] * fit);
-    for (let i = 2; i < p.length; i += 2) ctx.lineTo(x0 + p[i] * fit, y0 + p[i + 1] * fit);
+    ctx.moveTo(x0 + p[0] * fx, y0 + p[1] * fy);
+    for (let i = 2; i < p.length; i += 2) ctx.lineTo(x0 + p[i] * fx, y0 + p[i + 1] * fy);
     ctx.closePath();
     if (pointed) {
       // A dark halo with a white ring inside it under the coloured stroke, so any structure, pale or dark,
@@ -906,9 +973,9 @@ function overlayOutlines(canvas, view, paths, dpr) {
 function overlayMeasure(canvas, view, m, dpr) {
   if (!m) return;
   const ctx = canvas.getContext('2d');
-  const { x0, y0, fit } = view;
-  const X = (p) => x0 + p[0] * fit;
-  const Y = (p) => y0 + p[1] * fit;
+  const { x0, y0, fx, fy } = view;
+  const X = (p) => x0 + p[0] * fx;
+  const Y = (p) => y0 + p[1] * fy;
   ctx.save();
   ctx.lineCap = 'round';
   for (const [w, c] of [[4.5 * dpr, '#06142e'], [2 * dpr, '#ffd23f']]) {
@@ -942,10 +1009,79 @@ function overlayMeasure(canvas, view, m, dpr) {
   ctx.restore();
 }
 
+function heatmapsForSlice() {
+  if (state.current !== state.readingSeries || !state.showMarks) return [];
+  return (state.heatmaps && state.heatmaps.get(state.slice)) || [];
+}
+
+/** Render finding CAM heatmaps (`where.grid` + `where.cells` 0..255) bilinearly over the image. */
+function overlayHeatmap(canvas, view, items, frame, dpr) {
+  const withGrid = (items || []).filter((f) => f && f.where && Array.isArray(f.where.grid) && Array.isArray(f.where.cells));
+  if (!withGrid.length) return;
+  const ctx = canvas.getContext('2d');
+  const { x0, y0, fx, fy } = view;
+  const w = frame.width * fx;
+  const h = frame.height * fy;
+  for (const f of withGrid) {
+    const [gw, gh] = f.where.grid;
+    const cells = f.where.cells;
+    if (!gw || !gh || cells.length !== gw * gh) continue;
+    const off = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(gw, gh) : document.createElement('canvas');
+    off.width = gw;
+    off.height = gh;
+    const octx = off.getContext('2d');
+    const img = octx.createImageData(gw, gh);
+    const data = img.data;
+    for (let i = 0; i < cells.length; i++) {
+      const v = Math.max(0, Math.min(255, Number(cells[i]) || 0)) / 255;
+      const p = i * 4;
+      data[p] = 255;
+      data[p + 1] = Math.round(180 * (1 - 0.65 * v));
+      data[p + 2] = Math.round(40 * (1 - v));
+      data[p + 3] = v < 0.08 ? 0 : Math.round(145 * v);
+    }
+    octx.putImageData(img, 0, 0);
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(off, x0, y0, w, h);
+    ctx.restore();
+  }
+}
+
 /** Under the picture: the names of the outlined parts, when there is a reading of this series. */
 function describeImage(note, drawn) {
   note.hidden = !(state.current === state.readingSeries && state.reading);
   if (note.hidden) return;
+  const items = (state.heatmaps && state.heatmaps.get(state.slice)) || [];
+  if (items.length && !(state.reading.outlines && Array.isArray(state.reading.outlines.slices) && state.reading.outlines.slices.length)) {
+    const sig = 'hm:' + items.map((f) => f.id || f.label).join(',');
+    note.classList.toggle('marked', items.length > 0);
+    if (note.dataset.sig !== sig) {
+      note.dataset.sig = sig;
+      note.replaceChildren();
+      for (const f of items) {
+        const p = document.createElement('p');
+        const score = Number.isFinite(f.score) ? ` (score ${f.score.toFixed(2)})` : '';
+        const unc = f.uncertainty && Array.isArray(f.uncertainty.ci95)
+          ? ` [95% ${f.uncertainty.ci95[0].toFixed(2)}-${f.uncertainty.ci95[1].toFixed(2)}${f.uncertainty.tier ? ', ' + f.uncertainty.tier : ''}]`
+          : '';
+        p.textContent = `${f.plain || f.label || 'Finding'}${score}${unc}`;
+        note.append(p);
+        if (f.where && f.where.note) {
+          const cap = document.createElement('p');
+          cap.className = 'muted';
+          cap.textContent = f.where.note;
+          note.append(cap);
+        }
+      }
+    }
+    return;
+  }
+  if (!state.reading.outlines) {
+    note.dataset.sig = '';
+    note.textContent = state.reading.summary || 'Reading loaded.';
+    return;
+  }
   describeOutlines(note, drawn);
 }
 
@@ -1096,16 +1232,20 @@ async function openSeries(index) {
   state.direction = 1;
   forgetFrames();
   forgetPointing();
+  const generation = state.generation;
   // The sample is named for what it is; a visitor's set by its own description from the disc.
   nameUnits(s.info);
   el('viewer-h').textContent = (state.credit && state.credit.title) || setName(s.info).full;
   el('slice').max = String(s.slices.length - 1);
   el('slice').value = String(state.slice);
-  const frame = await frameAt(index, state.slice);
+  const middle = await frameAt(index, state.slice);
+  // A middle slice that cannot be read still has to shape the frame and set the brightness.
+  const frame = middle.width ? middle : s.firstFrame;
   if (s.box === undefined) {
     const box = await setBox(index);
     if (box !== undefined) s.box = box;
   }
+  if (generation !== state.generation) return;
   // The frame takes the shape of what is drawn in it (the body on a CT, the whole picture otherwise), so the
   // picture fills it instead of sitting in black bars (wave three, on a phone held either way and on a computer).
   const shape = s.box ? s.box.w / s.box.h : frame.width / frame.height;
@@ -1118,6 +1258,8 @@ async function openSeries(index) {
   syncWindowSliders(frame);
   showOutlineTools(Boolean(state.reading && index === state.readingSeries));
   markSwitch();
+  show('mpr-tools', s.slices.length >= 8);
+  syncPlaneButtons();
   // One way out of the viewer: back to the list when there is more than one set to choose from,
   // otherwise straight to opening a different scan (a list of one has nothing in it).
   el('back').textContent = state.series.length > 1 ? 'Back to the list' : 'Open your scan';
@@ -1168,12 +1310,22 @@ function frameAt(seriesIndex, slice) {
       if (usable) {
         state.frames.set(key, frame);
         evictFrames();
+      } else {
+        unreadableSlice(s.slices[slice], frame);
       }
     }
-    return usable ? frame : s.firstFrame;
+    return frame;
   });
   state.loading.set(key, pending);
   return pending;
+}
+
+// Listed once under "What didn't open", however often the visitor passes the slice.
+function unreadableSlice(slice, frame) {
+  if (slice.reported) return;
+  slice.reported = true;
+  problem(slice.frame === undefined ? slice.path : `${slice.path}, picture ${slice.frame + 1}`, frame.unreadable ? `wouldn't open: ${frame.unreadable}.` : unsupportedWhy(frame.unsupported));
+  renderProblems();
 }
 
 // Where the browser can say when it is idle, fetching ahead waits for that; where it cannot
@@ -1233,9 +1385,17 @@ function tableFor(frame, lo, scale) {
   return greyTable;
 }
 
+/** The frame on screen: a resliced plane of the volume, or the slice itself; null over the 3D view. */
+async function frameShown() {
+  if (state.plane === '3d') return null;
+  if (state.plane !== 'stack' && state.volume && state.volumeSeries === state.current) return sliceVolume(state.volume, state.plane, state.slice);
+  return frameAt(state.current, state.slice);
+}
+
 /** Paint `frame` into `canvas`, fitted to `box` (the part of the picture to fill the canvas with: the body, on a
  * CT) or to the whole picture, then zoomed and moved. Returns where it went: image pixel (0, 0) lands at
- * (x0, y0) on the canvas, and one image pixel is `fit` canvas pixels. */
+ * (x0, y0) on the canvas, and one image pixel is `fx` canvas pixels across and `fy` down. The two differ only for
+ * a frame that carries its own `spacing` (a resliced plane), where `fit` is the shorter of them. */
 function paint(canvas, frame, window, zoom, panX, panY, box = null) {
   const ctx = canvas.getContext('2d');
   const img = ctx.createImageData(frame.width, frame.height);
@@ -1274,13 +1434,18 @@ function paint(canvas, frame, window, zoom, panX, panY, box = null) {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   const b = box || { x: 0, y: 0, w: frame.width, h: frame.height };
-  const fit = Math.min(canvas.width / b.w, canvas.height / b.h) * zoom;
-  const x0 = canvas.width / 2 + panX - (b.x + b.w / 2) * fit;
-  const y0 = canvas.height / 2 + panY - (b.y + b.h / 2) * fit;
+  const [row, col] = frame.spacing || [1, 1];
+  const ax = col / Math.min(row, col);
+  const ay = row / Math.min(row, col);
+  const fit = Math.min(canvas.width / (b.w * ax), canvas.height / (b.h * ay)) * zoom;
+  const fx = fit * ax;
+  const fy = fit * ay;
+  const x0 = canvas.width / 2 + panX - (b.x + b.w / 2) * fx;
+  const y0 = canvas.height / 2 + panY - (b.y + b.h / 2) * fy;
   ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(off, x0, y0, frame.width * fit, frame.height * fit);
+  ctx.drawImage(off, x0, y0, frame.width * fx, frame.height * fy);
   ctx.restore();
-  return { fit, x0, y0 };
+  return { fit, fx, fy, x0, y0 };
 }
 
 // Round eleven: on a phone the body filled 62% of the black box, so small outlines were hard to tap. A CT
@@ -1357,16 +1522,162 @@ function schedule(fn) {
   setTimeout(fn, 0);
 }
 
+function planeSliceCount(s) {
+  if (!s) return 0;
+  if (state.plane !== 'stack' && state.plane !== '3d' && state.volume) return planeCount(state.volume, state.plane);
+  return s.slices.length;
+}
+
+// What the scan's own pictures are, from their tags: the one on screen, or the first while another view is.
+function ownPlane(s) {
+  const slice = (state.plane === 'stack' && s.slices[state.slice]) || s.slices[0];
+  return planeName(slice.info.imageOrientation);
+}
+
+function syncPlaneButtons() {
+  const s = state.current === null ? null : state.series[state.current];
+  const own = s ? ownPlane(s) : '';
+  const shown = state.plane === 'stack' ? own || 'axial' : state.plane;
+  // Pictures whose tags do not say what they are get no name, only a way back from the 3D view.
+  el('plane-axial').textContent = own ? 'Axial' : 'Slices';
+  el('plane-sagittal').hidden = !own;
+  el('plane-coronal').hidden = !own;
+  for (const [id, p] of [['plane-axial', 'axial'], ['plane-sagittal', 'sagittal'], ['plane-coronal', 'coronal'], ['plane-3d', '3d']]) {
+    const btn = el(id);
+    if (btn) btn.setAttribute('aria-pressed', String(shown === p));
+  }
+  const is3d = state.plane === '3d';
+  const c2 = el('canvas');
+  const c3 = el('canvas-3d');
+  if (c2) c2.hidden = is3d;
+  if (c3) c3.hidden = !is3d;
+  const pickMesh = el('pick-mesh');
+  if (pickMesh) pickMesh.hidden = !is3d;
+}
+
+// Builds the volume for the sagittal and coronal views. Returns '' when it is there (or the visitor has
+// moved on), and otherwise why it cannot be built.
+async function ensureVolume(index) {
+  if (state.volume && state.volumeSeries === index) return '';
+  const s = state.series[index];
+  const cannot = 'The other views can\'t be built';
+  if (!s || s.slices.length < 2) return `${cannot} from one slice.`;
+  let why = stackProblem(s.slices);
+  if (why) return why;
+  const gen = state.generation;
+  // Each slice is copied into the volume as it is decoded and then let go. Several are read and
+  // unpacked at once, as when the scan was opened; each goes to its own place in the volume, so
+  // the order they finish in makes no difference.
+  const builder = volumeBuilder(s.slices);
+  const stale = () => gen !== state.generation || state.current !== index;
+  let next = 0;
+  const lane = async () => {
+    while (!why && !stale() && next < s.slices.length) {
+      const i = next++;
+      const f = await decodeSlice(s.slices[i]);
+      if (stale()) return;
+      if (f.unsupported || f.unreadable) {
+        unreadableSlice(s.slices[i], f);
+        why = `${cannot}: slice ${i + 1} can't be read.`;
+      } else if (!builder.add(i, f)) {
+        why = builder.why() || `${cannot} from these pictures.`;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: VOLUME_READS }, lane));
+  if (why || stale()) return why;
+  state.volume = builder.finish();
+  state.volumeSeries = index;
+  return '';
+}
+
+async function setPlane(plane) {
+  if (state.current === null) return;
+  const index = state.current;
+  const s = state.series[index];
+  const generation = state.generation;
+  const turn = ++state.planeAsked;
+  // The button for what the scan already is shows the scan's own pictures.
+  const want = plane === (ownPlane(s) || 'axial') ? 'stack' : plane;
+  if (plane === '3d') {
+    state.plane = plane;
+    if (!state.viewer3d) state.viewer3d = createLocal3DViewer(el('canvas-3d'));
+    syncPlaneButtons();
+    hidePictureMarks();
+    showMeshNote();
+    state.viewer3d.start();
+    return;
+  }
+  let why = '';
+  if (want !== 'stack') {
+    try {
+      why = await ensureVolume(index);
+    } catch {
+      why = 'The other views can\'t be built: this device ran short of memory.';
+    }
+    if (turn !== state.planeAsked || generation !== state.generation || state.current !== index) return;
+  }
+  if (state.viewer3d) state.viewer3d.stop();
+  state.planeNote = why;
+  state.plane = why ? 'stack' : want;
+  forgetPointing();
+  const count = planeSliceCount(s);
+  // A view that could not be built leaves the visitor on the slice they had.
+  state.slice = why ? Math.min(state.slice, count - 1) : Math.floor(Math.max(0, count - 1) / 2);
+  el('slice').max = String(Math.max(0, count - 1));
+  el('slice').value = String(state.slice);
+  state.zoom = 1;
+  state.panX = 0;
+  state.panY = 0;
+  syncPlaneButtons();
+  draw();
+}
+
+/** The words drawn about a flat picture say nothing true over the 3D view, so they go. */
+function hidePictureMarks() {
+  describeView(null, '');
+  for (const id of ['scalebar', 'no-picture', 'pic-note', 'finding', 'name-tip']) el(id).hidden = true;
+  showOutlineTools(false);
+}
+
+/** An empty 3D view says what it is waiting for. */
+function showMeshNote() {
+  el('hud').textContent = '';
+  el('pic-note').textContent = state.hasMesh ? '' : 'The 3D view shows a 3D shape file (.glb), and none is open. Load one with the button above.';
+  el('pic-note').hidden = state.hasMesh;
+}
+
+/** What the visitor has to know about the picture: a view that could not be built, or
+ * spacing the files leave out. */
+function showPictureNote(s) {
+  const own = state.plane === 'stack';
+  const info = (own ? s.slices[state.slice] : s.slices[0]).info;
+  // A clip (an ultrasound, say) is moments, not slices, so there is no direction to miss.
+  const clip = info.numberOfFrames > 1 && !info.imageOrientation;
+  const unnamed = own && s.slices.length >= 8 && !clip && !ownPlane(s);
+  const why = info.imageOrientation ? 'These slices are cut at a slant' : 'The files don\'t say which way the slices face';
+  const notes = [
+    state.planeNote,
+    unnamed ? `${why}, so they aren't named axial, sagittal or coronal.` : '',
+    !own && state.volume && !state.volume.known ? 'The files don\'t say how far apart the pixels are, so shapes may look stretched.' : '',
+  ].filter(Boolean);
+  el('pic-note').textContent = notes.join(' ');
+  el('pic-note').hidden = notes.length === 0;
+}
+
 function draw() {
   if (drawPending) return;
   drawPending = true;
   schedule(async () => {
     drawPending = false;
     if (state.current === null) return;
+    if (state.plane === '3d') { if (state.viewer3d) state.viewer3d.resize(); return; }
     const s = state.series[state.current];
-    const [askedSeries, askedSlice] = [state.current, state.slice];
-    const frame = await frameAt(askedSeries, askedSlice);
-    if (state.current !== askedSeries || state.slice !== askedSlice) { draw(); return; }
+    const [askedSeries, askedSlice, askedPlane] = [state.current, state.slice, state.plane];
+    const isMpr = askedPlane !== 'stack' && state.volume && state.volumeSeries === askedSeries;
+    const frame = await frameShown();
+    if (!frame) return;
+    if (state.current !== askedSeries || state.slice !== askedSlice || state.plane !== askedPlane) { draw(); return; }
     const canvas = el('canvas');
     let rect = canvas.getBoundingClientRect();
     if (rect.width < 2 || rect.height < 2) {
@@ -1378,30 +1689,48 @@ function draw() {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     canvas.width = Math.max(1, Math.round(rect.width * dpr));
     canvas.height = Math.max(1, Math.round(rect.height * dpr));
-    const view = paint(canvas, frame, { centre: state.centre, width: state.width }, state.zoom, state.panX * dpr, state.panY * dpr, s.box);
-    const { fit } = view;
-    state.view = { ...view, dpr };
-    const drawn = overlayOutlines(canvas, view, outlinesForSlice(), dpr);
-    if (state.current === state.readingSeries && state.showMarks) overlayMeasure(canvas, view, state.measures.get(state.slice), dpr);
-    describeImage(el('finding'), drawn);
-    describeView(s.info);
+    // A slice that cannot be read is a black box that says so, with nothing drawn on it.
+    const broken = !frame.width;
+    const view = broken ? null : paint(canvas, frame, { centre: state.centre, width: state.width }, state.zoom, state.panX * dpr, state.panY * dpr, isMpr ? null : s.box);
+    state.view = view && { ...view, dpr };
+    el('no-picture').hidden = !broken;
+    if (broken) {
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      el('name-tip').hidden = true;
+    }
+    const marked = !isMpr && !broken;
+    const drawn = marked ? overlayOutlines(canvas, view, outlinesForSlice(), dpr) : [];
+    if (marked) overlayHeatmap(canvas, view, heatmapsForSlice(), frame, dpr);
+    if (marked && state.current === state.readingSeries && state.showMarks) overlayMeasure(canvas, view, state.measures.get(state.slice), dpr);
+    if (marked) describeImage(el('finding'), drawn);
+    else el('finding').hidden = true;
+    showOutlineTools(!isMpr && Boolean(state.reading && askedSeries === state.readingSeries));
+    // Each view is labelled from the directions of the picture that is on screen.
+    let facing = s.slices[state.slice] && s.slices[state.slice].info.imageOrientation;
+    if (isMpr) facing = frame.orientation;
+    describeView(broken ? null : facing, s.info.modality);
+    syncPlaneButtons();
+    showPictureNote(s);
     // Which picture, and nothing else. The brightness and contrast numbers and the sort order were
     // on here too; they are a radiographer's units, and a visitor read them as things to understand.
     // The how-to is a chip under the picture, never on it, and it goes after the first change.
-    el('hud').textContent = `${state.slice + 1} of ${s.slices.length}`;
+    const total = planeSliceCount(s);
+    el('hud').textContent = `${state.slice + 1} of ${total}`;
     keepPlaceInAddress();
     // The slider is what a screen reader hears on each move, so it says the picture and the outline count.
     const parts = el('finding').hidden || !drawn.length ? '' : `, ${drawn.length} structure${drawn.length === 1 ? '' : 's'} outlined`;
-    el('slice').setAttribute('aria-valuetext', `${cap1(unitOf(s.info))} ${state.slice + 1} of ${s.slices.length}${parts}`);
+    el('slice').setAttribute('aria-valuetext', `${cap1(unitOf(s.info))} ${state.slice + 1} of ${total}${parts}`);
     // How far through the set, for the filled part of the slider's track (open.css).
-    el('slice').style.setProperty('--fill', `${s.slices.length > 1 ? (state.slice / (s.slices.length - 1)) * 100 : 0}%`);
+    el('slice').style.setProperty('--fill', `${total > 1 ? (state.slice / (total - 1)) * 100 : 0}%`);
     // The one line that says how to step and zoom. It stays: it is the only place that says so (wave three found
     // a second, different instruction further down, naming the arrow keys on a phone).
-    el('hint-chip').hidden = el('hint-chip-side').hidden = s.slices.length < 2;
+    el('hint-chip').hidden = el('hint-chip-side').hidden = total < 2;
     const spacing = s.info.pixelSpacing;
     const bar = el('scalebar');
-    if (spacing && spacing[0] > 0) {
-      const px = (10 / spacing[0]) * fit / dpr;         // 10 mm on screen, in CSS pixels
+    if (marked && spacing && spacing[1] > 0) {
+      const px = (10 / spacing[1]) * view.fx / dpr;     // 10 mm across the screen, in CSS pixels
       if (px > 12 && px < rect.width * 0.8) {
         bar.style.width = `${Math.round(px)}px`;
         bar.hidden = false;
@@ -1411,7 +1740,7 @@ function draw() {
     } else {
       bar.hidden = true;
     }
-    prefetchAround(state.current, state.slice);
+    if (!isMpr) prefetchAround(state.current, state.slice);
     const waiting = drawWaiters;
     drawWaiters = [];
     for (const done of waiting) done();
@@ -1422,7 +1751,7 @@ function draw() {
  * the same place. Only while the sample is open: closing it drops ?sample=1 (startOver) and this stops. */
 function keepPlaceInAddress() {
   const q = new URLSearchParams(window.location.search);
-  if (!q.has('sample') || state.current === null) return;
+  if (!q.has('sample') || state.current === null || state.plane !== 'stack') return;
   q.set('slice', String(state.slice + 1));
   const name = state.chosen >= 0 ? (state.reading?.outlines?.structures || [])[state.chosen] : '';
   if (name) q.set('name', name); else q.delete('name');
@@ -1475,8 +1804,7 @@ const SHADES = {
   MR: 'On an MRI, what looks bright depends on how the scan was taken, so there\'s no simple rule for white and black.',
 };
 
-function describeView(info) {
-  const o = info.imageOrientation;
+function describeView(o, modality) {
   const across = o ? sideOf(o.slice(0, 3)) : null;
   const down = o ? sideOf(o.slice(3, 6)) : null;
   const known = across && down && across.axis !== down.axis;
@@ -1497,13 +1825,13 @@ function describeView(info) {
         : 'This slice cuts across the body. The Slice slider steps up or down the body.');
     } else if (axes === '02') {
       const facing = across.axis !== 0 ? '' : across.away === SIDES[0][0] ? ', seen from the front' : ', seen from behind';
-      parts.push(`This slice runs from side to side through the body${facing}. The Slice slider steps from front to back.`);
+      parts.push(`This slice runs from side to side through the body${facing}. The Slice slider steps between the front and the back.`);
     } else {
       parts.push('This slice runs from front to back through the body, seen from the side. The Slice slider steps from one side of the body to the other.');
     }
     parts.push('The labels at the edges say which side is which.');
   }
-  if (SHADES[info.modality]) parts.push(SHADES[info.modality]);
+  if (SHADES[modality]) parts.push(SHADES[modality]);
   el('what').textContent = parts.join(' ');
   el('what').hidden = parts.length === 0;
 }
@@ -1534,7 +1862,7 @@ function setSlice(next, byVisitor = true) {
   if (state.current === null) return;
   const s = state.series[state.current];
   const before = state.slice;
-  state.slice = Math.max(0, Math.min(s.slices.length - 1, next));
+  state.slice = Math.max(0, Math.min(planeSliceCount(s) - 1, next));
   if (state.slice !== before) {
     state.direction = state.slice > before ? 1 : -1;
     followChoice();
@@ -1702,14 +2030,21 @@ function wireIntake() {
   // app. Taken from the address bar rather than written here, and nothing is sent by this page.
   const here = `${window.location.origin}${window.location.pathname}`;
   el('send-self').href = `mailto:?subject=${encodeURIComponent('Open my scan at home')}&body=${encodeURIComponent(here)}`;
+  // The files of a folder are gathered before the scan opens, which on a slow disc takes long enough for
+  // the visitor to choose something else: only what they asked for last is opened.
+  const openGathered = async (gathering) => {
+    const wanted = takeTurn();
+    const entries = await gathering;
+    if (wanted()) handleFiles(entries);
+  };
   const open = (accept, directory) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;
     if (directory) { input.webkitdirectory = true; input.directory = true; }
     if (accept) input.accept = accept;
-    input.addEventListener('change', async () => {
-      if (input.files && input.files.length) handleFiles(await fromFileList(input.files));
+    input.addEventListener('change', () => {
+      if (input.files && input.files.length) openGathered(fromFileList(input.files));
     });
     input.click();
   };
@@ -1735,7 +2070,7 @@ function wireIntake() {
       return;
     }
     help.textContent = helpText;
-    handleFiles(await fromDirectoryHandle(handle));
+    openGathered(fromDirectoryHandle(handle));
   };
   const pickZip = () => open('.zip,application/zip', false);
   // A phone or a tablet cannot read a disc, and most cannot hand a page a folder: there the box opens
@@ -1745,10 +2080,8 @@ function wireIntake() {
   const pickDefault = touchOnly ? pickZip : pickFolder;
   el('pick-folder').addEventListener('click', (ev) => { ev.stopPropagation(); pickFolder(); });
   el('pick-zip').addEventListener('click', (ev) => { ev.stopPropagation(); pickZip(); });
+  // A click anywhere in the box, for a mouse. A keyboard uses the two buttons inside it.
   drop.addEventListener('click', pickDefault);
-  drop.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pickDefault(); }
-  });
   for (const type of ['dragenter', 'dragover']) {
     listen(window, type, (ev) => { ev.preventDefault(); drop.classList.add('over'); });
   }
@@ -1763,11 +2096,14 @@ function wireIntake() {
     // visitor aim at the right rectangle to tell the page something it can work out for itself is
     // the kind of small cruelty this page exists to avoid.
     const files = ev.dataTransfer.files;
-    if (files && files.length === 1 && await isReadingFile(files[0])) {
-      loadReading(files[0]);
+    const single = files && files.length === 1 ? files[0] : null;
+    // The browser empties a drop as soon as this waits for anything, so what was dropped is taken now.
+    const gathering = fromDataTransfer(ev.dataTransfer);
+    if (single && await isReadingFile(single).catch(() => false)) {
+      loadReading(single);
       return;
     }
-    handleFiles(await fromDataTransfer(ev.dataTransfer));
+    openGathered(gathering);
   });
   const pickReading = () => {
     const input = document.createElement('input');
@@ -1781,9 +2117,6 @@ function wireIntake() {
   el('pick-reading').addEventListener('click', (ev) => { ev.stopPropagation(); pickReading(); });
   const rdrop = el('reading-drop');
   rdrop.addEventListener('click', pickReading);
-  rdrop.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pickReading(); }
-  });
   el('toggle-marks').addEventListener('click', () => {
     state.showMarks = !state.showMarks;
     markSwitch();
@@ -1791,9 +2124,11 @@ function wireIntake() {
     else el('name-tip').hidden = true;
     draw();
   });
-  el('cancel').addEventListener('click', () => { state.cancelled = true; show('progress', false); });
+  el('cancel').addEventListener('click', () => { stopOpening(); show('progress', false); });
   const startOver = () => {
+    takeTurn();
     scanOpened(null);
+    stopOpening();
     state.series = []; state.problems = []; state.current = null; forgetFrames();
     state.credit = null;
     titleFor(null);
@@ -1816,12 +2151,30 @@ function wireIntake() {
   el('ask-doctor').addEventListener('toggle', askWhere);
   el('ask-print').addEventListener('click', () => { askWhere(); window.print(); });
   el('back').addEventListener('click', () => {
+    if (state.viewer3d) state.viewer3d.stop();
     if (state.series.length <= 1) { startOver(); return; }
     state.current = null;
     show('viewer', false);
     show('series', true);
     el('start-over').hidden = false;
   });
+  for (const [id, plane] of [['plane-axial', 'axial'], ['plane-sagittal', 'sagittal'], ['plane-coronal', 'coronal'], ['plane-3d', '3d']]) {
+    const btn = el(id);
+    if (btn) btn.addEventListener('click', () => setPlane(plane));
+  }
+  const pickMesh = el('pick-mesh');
+  const meshFile = el('mesh-file');
+  if (pickMesh && meshFile) {
+    pickMesh.addEventListener('click', () => meshFile.click());
+    meshFile.addEventListener('change', async () => {
+      if (!meshFile.files || !meshFile.files.length) return;
+      if (!state.viewer3d) state.viewer3d = createLocal3DViewer(el('canvas-3d'));
+      await state.viewer3d.loadFiles(meshFile.files);
+      state.hasMesh = true;
+      if (state.plane === '3d') showMeshNote();
+      state.viewer3d.start();
+    });
+  }
   el('slice').addEventListener('input', (ev) => setSlice(Number(ev.target.value)));
   // Round six's board: on a touch screen, dragging was the only way through the pictures.
   el('prev-picture').addEventListener('click', () => setSlice(state.slice - 1));
@@ -1831,7 +2184,8 @@ function wireIntake() {
   }
   el('reset-window').addEventListener('click', async () => {
     if (state.current === null) return;
-    const frame = await frameAt(state.current, state.slice);
+    const frame = await frameShown();
+    if (!frame || !frame.width) return;
     const w = autoWindow(frame);
     state.centre = w.centre;
     state.width = w.width;
@@ -1845,14 +2199,25 @@ function wireIntake() {
   listen(document, 'visibilitychange', () => { if (document.visibilityState === 'visible') draw(); });
 }
 
+/** A turn for something the visitor asked to open that takes a while to arrive. The function it returns
+ * answers false once they have asked for something else. */
+export function takeTurn() {
+  const mine = ++state.asked;
+  return () => mine === state.asked;
+}
+
 // The sample's way in: the same path a dropped ZIP takes, then straight to the pictures, because
 // somebody trying a sample wants to see a scan and not a list with one thing in it.
 // `readingFile` is a promise for the sample's outlines, fetched alongside its pictures. Resolves to
-// whether the outlines are on the picture.
-export async function openFiles(entries, credit, readingFile = null) {
-  const { late } = (await handleFiles(entries, credit, readingFile)) || {};
+// whether the outlines are on the picture, or to null when it was stopped or another scan was opened.
+export async function openFiles(entries, credit, readingFile = null, wanted = takeTurn()) {
+  if (!wanted()) return null;
+  const opened = await handleFiles(entries, credit, readingFile);
+  if (!opened) return null;
+  const { late } = opened;
   const mine = state.series;
   if (mine.length === 1) await openSeries(0);
+  if (state.series !== mine) return null;
   if (late) {
     // The outlines were slower than the pictures: the picture is up with "Outlining parts" over it.
     setStageStatus(true);

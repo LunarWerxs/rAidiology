@@ -125,13 +125,12 @@ def main(split, work=WORK):
     print(split, "crops", len(X), idx.groupby("localisation").size().to_dict(), "no T1:", int((idx.has_t1 == 0).sum()))
 
 
-def finder_main(split="dev", work=WORK):
-    """Crops of the in-scope discs where rAidiology's own disc finder (../finder.py, out of fold) puts them:
-    each SPIDER disc takes the finder disc with the best Dice, kept at Dice >= match.MIN_DICE, exactly as
-    TotalSpineSeg's discs are matched. Written beside crops.npz, which stays untouched, as crops_finder.npz
-    and crops_finder_index.csv (localisation "finder"); a disc the finder missed has no row (missed.csv)."""
+def finder_main(split="dev", work=WORK, loc="finder"):
+    """Crops of the in-scope discs where rAidiology's own disc finder (`finder`) or outliner (`outliner`)
+    puts them: each SPIDER disc takes the predicted disc with the best Dice, kept at Dice >= match.MIN_DICE.
+    Written beside crops.npz, which stays untouched, as crops_<loc>.npz and crops_<loc>_index.csv."""
     from match import MIN_DICE, match_patient
-    assert split == "dev", "the finder's crops are out of fold, development patients only"
+    guard_test(split)
     base = os.path.join(work, split)
     m = pd.read_csv(os.path.join(base, "matches.csv"), keep_default_na=False)
     X, rows, missed = [], [], []
@@ -140,7 +139,7 @@ def finder_main(split="dev", work=WORK):
         t2 = Series(os.path.join(base, "t2", f"{p}.nii.gz"))
         t1p = os.path.join(base, "t1", f"{p}.nii.gz")
         t1 = Series(t1p) if os.path.exists(t1p) else None
-        lab = np.asarray(nib.load(os.path.join(base, "finder", f"{p}.nii.gz")).dataobj).astype(np.int32)
+        lab = np.asarray(nib.load(os.path.join(base, loc, f"{p}.nii.gz")).dataobj).astype(np.int32)
         mask = np.asarray(nib.load(os.path.join(base, "mask", f"{p}.nii.gz")).dataobj).astype(np.int32)
         mt = match_patient(mask, lab)
         for _, r in mp.iterrows():
@@ -152,12 +151,12 @@ def finder_main(split="dev", work=WORK):
                 missed.append({"patient": int(p), "ivd": int(r.ivd), "fold": r.fold, "dice": dice})
                 continue
             X.append(x)
-            rows.append({"patient": int(p), "ivd": int(r.ivd), "localisation": "finder", "fold": r.fold,
+            rows.append({"patient": int(p), "ivd": int(r.ivd), "localisation": loc, "fold": r.fold,
                          "vendor": r.vendor, "has_t1": int(has_t1)})
     idx = pd.DataFrame(rows)
-    np.savez_compressed(os.path.join(base, "crops_finder.npz"), x=np.stack(X))
-    idx.to_csv(os.path.join(base, "crops_finder_index.csv"), index=False)
-    pd.DataFrame(missed, columns=["patient", "ivd", "fold", "dice"]).to_csv(os.path.join(base, "crops_finder_missed.csv"), index=False)
+    np.savez_compressed(os.path.join(base, f"crops_{loc}.npz"), x=np.stack(X))
+    idx.to_csv(os.path.join(base, f"crops_{loc}_index.csv"), index=False)
+    pd.DataFrame(missed, columns=["patient", "ivd", "fold", "dice"]).to_csv(os.path.join(base, f"crops_{loc}_missed.csv"), index=False)
     print(split, "finder crops", len(X), "missed", len(missed), "no T1:", int((idx.has_t1 == 0).sum()))
 
 

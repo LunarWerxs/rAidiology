@@ -35,8 +35,9 @@ def xray_modules():
 
 
 class Ensemble(nn.Module):
-    def __init__(self, folds):
+    def __init__(self, folds, arch="net"):
         super().__init__()
+        self.arch = arch
         self.nets = nn.ModuleList([net for net, _, _ in folds])
         self.register_buffer("mean", torch.tensor([float(m) for _, m, _ in folds]))
         self.register_buffer("sd", torch.tensor([float(s) for _, _, s in folds]))
@@ -44,10 +45,16 @@ class Ensemble(nn.Module):
     def forward(self, pixels, which):
         probs, maps = [], []
         for k, net in enumerate(self.nets):
-            feat = net.trunk((pixels - self.mean[k]) / self.sd[k])
-            w = net.head.weight[0, :feat.shape[1]]
-            maps.append(torch.einsum("c,bchw->bhw", w, feat))
-            probs.append(torch.sigmoid(net.logit_from(feat, which)))
+            x = (pixels - self.mean[k]) / self.sd[k]
+            if self.arch == "resnet_fpn":
+                logit, hmap, _ = net(x, return_all=True)
+                probs.append(torch.sigmoid(logit))
+                maps.append(hmap.squeeze(1))
+            else:
+                feat = net.trunk(x)
+                w = net.head.weight[0, :feat.shape[1]]
+                maps.append(torch.einsum("c,bchw->bhw", w, feat))
+                probs.append(torch.sigmoid(net.logit_from(feat, which)))
         return torch.stack(probs, 1), torch.stack(maps, 1)
 
 
@@ -65,8 +72,9 @@ def main():
     a = ap.parse_args()
     datasets, detector, prepare = xray_modules()
     n_datasets = len(datasets.NAMES)
-    _, folds = detector.load_folds(a.version, n_datasets)
-    model = Ensemble(folds).eval()
+    meta, folds = detector.load_folds(a.version, n_datasets)
+    arch = ((meta or {}).get("settings") or {}).get("arch", "net")
+    model = Ensemble(folds, arch=arch).eval()
     out_dir = detector.model_dir(a.version)
     out = os.path.join(out_dir, "ensemble.onnx")
     x = torch.rand(2, 1, prepare.SIZE, prepare.SIZE)

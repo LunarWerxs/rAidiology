@@ -104,7 +104,7 @@ IDEA42 = ("init",)                                       # likewise: out of o wh
 IDEA56 = ("pool",)                                       # likewise: out of o when off
 IDEA66 = ("lesions",)                                    # likewise: out of o when off
 IDEA81 = ("found", "init_version")                       # likewise: out of o when off
-IDEA199 = ("twoview",)                                   # likewise: out of o when off
+IDEA199 = ("twoview", "bilateral")                       # likewise: out of o when off
 SEED_STEP = 7919
 EXTRAS = ("cbis", "cesm")
 AUX_WEIGHT = 0.5
@@ -1310,6 +1310,152 @@ class PairPix:
         return self.pix[self.pair_rows(r)]
 
 
+def quad_table(df):
+    """Bilateral + ipsilateral 4-view table: (cc_i, mlo_i, cc_c, mlo_c, has_contra, anchor).
+
+    For each picture row i belonging to (patient, side), returns the ipsilateral CC & MLO
+    indices plus the contralateral breast's CC & MLO indices (or copies of ipsilateral when
+    the opposite breast is missing, with has_contra[i]=0.0 so the asymmetry branch is masked)."""
+    a, b, anchor = pair_table(df)
+    first = {"CC": {}, "MLO": {}}
+    keys = list(zip(df.patient.astype(str), df.side.astype(str)))
+    for i, (k, v) in enumerate(zip(keys, df.view.astype(str))):
+        if v in first:
+            first[v].setdefault(k, i)
+    opp = {"L": "R", "R": "L", "LEFT": "RIGHT", "RIGHT": "LEFT"}
+    cc_c = np.zeros(len(df), np.int64)
+    mlo_c = np.zeros(len(df), np.int64)
+    has_contra = np.zeros(len(df), np.float32)
+    for i, (pat, side) in enumerate(keys):
+        os_key = opp.get(side.upper())
+        ok = (pat, os_key) if os_key is not None else None
+        if ok is None:
+            for s_alt in ("L", "R"):
+                if s_alt != side and (pat, s_alt) in first["CC"] or (pat, s_alt) in first["MLO"]:
+                    ok = (pat, s_alt)
+                    break
+        c_cc = first["CC"].get(ok) if ok else None
+        c_mlo = first["MLO"].get(ok) if ok else None
+        if c_cc is not None or c_mlo is not None:
+            has_contra[i] = 1.0
+            cc_c[i] = c_cc if c_cc is not None else c_mlo
+            mlo_c[i] = c_mlo if c_mlo is not None else cc_c[i]
+        else:
+            cc_c[i] = a[i]
+            mlo_c[i] = b[i]
+    return a, b, cc_c, mlo_c, has_contra, anchor
+
+
+class QuadPix:
+    """4-view breast-major accessor: [CC_ipsi, MLO_ipsi, CC_contra, MLO_contra] per row."""
+
+    def __init__(self, pix, df):
+        self.pix = pix
+        self.cc_i, self.mlo_i, self.cc_c, self.mlo_c, self.has_contra, self.anchor = quad_table(df)
+
+    def quad_rows(self, r):
+        r = np.asarray(r)
+        return np.stack([self.cc_i[r], self.mlo_i[r], self.cc_c[r], self.mlo_c[r]], 1).reshape(-1)
+
+    def __getitem__(self, r):
+        return self.pix[self.quad_rows(r)]
+
+
+def _build_bilateral_class():
+    import torch
+    import torch.nn as nn
+
+    class BilateralTwoViewNet(nn.Module):
+        """CC+MLO ipsilateral + contralateral asymmetry network.
+
+        Input (4B, 1, h, w) ordered [CC_i, MLO_i, CC_c, MLO_c] per breast, plus optional
+        `has_contra` (B,) mask (1 when opposite breast present, 0 when missing).
+        Head takes [f_ipsi, (f_ipsi - f_contra) * has_contra] (dim 4*c). The asymmetry half
+        starts at zero so OMAMA / NLBS single-view weights warm-start cleanly."""
+
+        def __init__(self, base, stages=3):
+            super().__init__()
+            self.base, self.stages = base, stages
+            c = base.head.in_features
+            self.join = nn.Linear(4 * c, 1)
+            with torch.no_grad():
+                half = torch.cat([base.head.weight, base.head.weight], 1) / 2.0
+                self.join.weight.zero_()
+                self.join.weight[:, :2 * c].copy_(half)
+                self.join.bias.copy_(base.head.bias)
+
+        def _in(self, x):
+            return x.contiguous(memory_format=torch.channels_last) if self.base.channels_last else x
+
+        def forward(self, x, has_contra=None):
+            pooled = self.base.trunk(self._in(x)).mean(dim=(2, 3))
+            c = pooled.shape[1]
+            q = pooled.reshape(-1, 4, c)
+            f_ipsi = torch.cat([q[:, 0], q[:, 1]], dim=1)
+            f_contra = torch.cat([q[:, 2], q[:, 3]], dim=1)
+            diff = f_ipsi - f_contra
+            if has_contra is not None:
+                diff = diff * has_contra.to(diff.dtype).reshape(-1, 1)
+            return self.join(self.base.drop(torch.cat([f_ipsi, diff], dim=1)))
+
+        def forward_both(self, x, has_contra=None):
+            f = self.base.trunk[:self.stages](self._in(x))
+            a = self.base.aux(f)
+            pooled = self.base.trunk[self.stages:](f).mean(dim=(2, 3))
+            c = pooled.shape[1]
+            q = pooled.reshape(-1, 4, c)
+            f_ipsi = torch.cat([q[:, 0], q[:, 1]], dim=1)
+            f_contra = torch.cat([q[:, 2], q[:, 3]], dim=1)
+            diff = f_ipsi - f_contra
+            if has_contra is not None:
+                diff = diff * has_contra.to(diff.dtype).reshape(-1, 1)
+            return self.join(self.base.drop(torch.cat([f_ipsi, diff], dim=1))), a
+
+    return BilateralTwoViewNet
+
+
+def selftest_bilateral():
+    import torch
+    import pandas as pd
+
+    df = pd.DataFrame({
+        "patient": ["p1", "p1", "p1", "p1", "p2", "p2"],
+        "side": ["L", "L", "R", "R", "L", "L"],
+        "view": ["CC", "MLO", "CC", "MLO", "CC", "MLO"],
+    })
+    cc_i, mlo_i, cc_c, mlo_c, hc, anchor = quad_table(df)
+    assert hc[:4].tolist() == [1.0, 1.0, 1.0, 1.0]
+    assert hc[4:].tolist() == [0.0, 0.0]
+    assert int(anchor.sum()) == 3
+
+    base = make_net(reader_module(), [4, 4, 4, 4, 4], 0.0, False)
+    net = _build_bilateral_class()(base)
+    net.eval()
+    x = torch.randn(8, 1, 128, 64)
+    mask = torch.tensor([1.0, 0.0])
+    out = net(x, mask)
+    assert out.shape == (2, 1)
+    # Zero-init asymmetry check: changing contra breast must not alter initial logit
+    x2 = x.clone()
+    x2[2:4] += 5.0
+    out2 = net(x2, mask)
+    assert torch.allclose(out, out2, atol=1e-6), "zero-init asymmetry parity failed"
+    out.sum().backward()
+    print("mammo selftest-bilateral OK: quad_table, missing-contra mask, zero-init parity")
+    return 0
+
+
+EXTERNAL_COHORTS = ("birads-paraguay", "mammogram-mastery", "kios-masses", "kios-microcalc", "birads45-dicom")
+
+
+def eval_external_status():
+    public = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))), "..", "Datasets", "public")
+    public = os.path.normpath(public)
+    out = {name: os.path.isdir(os.path.join(public, name)) for name in EXTERNAL_COHORTS}
+    print("External mammography cohorts:", out)
+    return 0
+
+
 def _build_two_view_class():
     import torch
     import torch.nn as nn
@@ -1395,7 +1541,12 @@ def predict(net, pix, rows, mean, sd, dev, batch=24, places=1):
     pos = {int(r): i for i, r in enumerate(rows)}
     with torch.no_grad(), torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
         for xb, _, r in batches(pix, rows, np.zeros(len(rows)), batch, False, 0):
-            z = net(((xb.to(dev).float() / 255.0) - mean) / sd).float().squeeze(1)
+            x_in = ((xb.to(dev).float() / 255.0) - mean) / sd
+            if isinstance(pix, QuadPix):
+                hc = torch.from_numpy(pix.has_contra[r]).to(dev)
+                z = net(x_in, has_contra=hc).float().squeeze(1)
+            else:
+                z = net(x_in).float().squeeze(1)
             z = (mil_max(z, places) if places > 1 else z).cpu().numpy()
             for j, rr in enumerate(r):
                 out[pos[int(rr)]] = z[j]
@@ -1588,9 +1739,14 @@ def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None
     dropout = reader.CFG["dropout"] if o["dropout"] is None else o["dropout"]
     tr, va, te = split_fold(df, fold)
     tv = isinstance(pix, PairPix)
+    bi = isinstance(pix, QuadPix)
     if tv:      # idea 199: one row per breast; a breast trains only when neither of its two pictures is left out of training
         keep = ~never_trained(df, fold)
         tr, va = (r[pix.anchor[r] & keep[pix.a[r]] & keep[pix.b[r]]] for r in (tr, va))
+        te = te[pix.anchor[te]]
+    elif bi:    # bilateral: one row per breast with contralateral CC+MLO pair (or mirrored self masked by has_contra=0)
+        keep = ~never_trained(df, fold)
+        tr, va = (r[pix.anchor[r] & keep[pix.cc_i[r]] & keep[pix.mlo_i[r]]] for r in (tr, va))
         te = te[pix.anchor[te]]
     K = o.get("found") or 1
     pb = max(1, o["batch"] // K)     # K = 1 without found: the batch is o["batch"]
@@ -1607,6 +1763,8 @@ def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None
         load_init_version_net(net, o["init_version"], fold)
     if tv:
         net = _build_two_view_class()(net, reader.LUNG_STAGES).to(dev)
+    elif bi:
+        net = _build_bilateral_class()(net, reader.LUNG_STAGES).to(dev)
     n_cmmd = len(df)
     opt = torch.optim.AdamW(net.parameters(), lr=o["lr"], weight_decay=o["weight_decay"])
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=o["epochs"])
@@ -1633,7 +1791,11 @@ def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None
             if aux is None:
                 x = augment(xb.to(dev).float() / 255.0, o)
                 with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=cuda):
-                    z = net((x - mean) / sd).float().squeeze(1)
+                    if bi:
+                        hc = torch.from_numpy(pix.has_contra[rb]).to(dev)
+                        z = net((x - mean) / sd, has_contra=hc).float().squeeze(1)
+                    else:
+                        z = net((x - mean) / sd).float().squeeze(1)
                 if o.get("found"):
                     z = mil_max(z, K)
                 loss = loss_fn(z, yb.to(dev))
@@ -1644,6 +1806,15 @@ def train_fold(df, pix, fold, o, dev, partial, fingerprint, extra=None, aux=None
                 x, m = augment(xb.to(dev).float() / 255.0, o, m=m)
                 with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=cuda):
                     z, a = net.forward_both((x - mean) / sd)
+                loss = loss_fn(z.float().squeeze(1), yb.to(dev)) + o["aux_weight"] * aux_loss(a, m, torch.from_numpy(use).to(dev))
+            elif bi:
+                qr = pix.quad_rows(rb)
+                use = aux[1][qr]
+                m = torch.from_numpy(np.asarray(aux[0][np.where(use, qr, 0)])).to(dev).float()[:, None] / 255.0
+                x, m = augment(xb.to(dev).float() / 255.0, o, m=m)
+                hc = torch.from_numpy(pix.has_contra[rb]).to(dev)
+                with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=cuda):
+                    z, a = net.forward_both((x - mean) / sd, has_contra=hc)
                 loss = loss_fn(z.float().squeeze(1), yb.to(dev)) + o["aux_weight"] * aux_loss(a, m, torch.from_numpy(use).to(dev))
             else:
                 if o.get("found"):
@@ -1775,10 +1946,17 @@ def drop_off(o):
     if o.get("twoview"):
         if o["twoview"] is not True:
             sys.exit("twoview must be true, got %r" % (o["twoview"],))
-        if o.get("lesions") or o.get("extra") or o.get("found") or o.get("pool"):
-            sys.exit("twoview cannot be used with lesions, extra, found or pool")
+        if o.get("lesions") or o.get("extra") or o.get("found") or o.get("pool") or o.get("bilateral"):
+            sys.exit("twoview cannot be used with lesions, extra, found, pool or bilateral")
     else:
         o.pop("twoview", None)
+    if o.get("bilateral"):
+        if o["bilateral"] is not True:
+            sys.exit("bilateral must be true, got %r" % (o["bilateral"],))
+        if o.get("lesions") or o.get("extra") or o.get("found") or o.get("pool"):
+            sys.exit("bilateral cannot be used with lesions, extra, found or pool")
+    else:
+        o.pop("bilateral", None)
     if o.get("init_version"):
         if not isinstance(o["init_version"], int) or isinstance(o["init_version"], bool):
             sys.exit("init_version must be an integer, got %r" % (o["init_version"],))
@@ -1827,6 +2005,8 @@ def train(version, folds, epochs, sets):
         pix = pixels()
         if o.get("twoview"):
             pix = PairPix(pix, df)
+        elif o.get("bilateral"):
+            pix = QuadPix(pix, df)
     d = out_dir(version)
     os.makedirs(d, exist_ok=True)
     extra, aux, fpd = None, None, {"version": version, "settings": o, "seed": SEED, "pictures": len(df)}
@@ -1875,7 +2055,7 @@ def train(version, folds, epochs, sets):
             led.settings_from(o)
             te, z, best, hist, info, best_state, mean, sd = train_fold(df, pix, k, o, dev, os.path.join(d, "fold%d.partial.pt" % k), fp + "|fold%d" % k,
                                                                         extra, aux, led=led)
-            if o.get("twoview"):    # every picture of a held-out breast takes its breast's score (the file shape the read takes)
+            if o.get("twoview") or o.get("bilateral"):    # every picture of a held-out breast takes its breast's score (the file shape the read takes)
                 te, z = expand_breasts(df, te, z, k)
             f = df.iloc[te][["path", "patient", "side", "view", "label", "fold"]].copy()
             f["logit"], f["p"] = z, 1.0 / (1.0 + np.exp(-z))
@@ -2352,7 +2532,7 @@ def features(version, limit=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for n in ("gate", "prepare", "selftest", "selftest-twoview", "outlines", "regrid-outlines"):
+    for n in ("gate", "prepare", "selftest", "selftest-twoview", "selftest-bilateral", "eval-external", "outlines", "regrid-outlines"):
         sub.add_parser(n)
     pdf = sub.add_parser("pair-diff")
     pdf.add_argument("--versions", required=True)
@@ -2393,6 +2573,10 @@ def main():
     x = ap.parse_args()
     if x.cmd == "selftest-twoview":
         return selftest_twoview()
+    if x.cmd == "selftest-bilateral":
+        return selftest_bilateral()
+    if x.cmd == "eval-external":
+        return eval_external_status()
     if x.cmd == "gate":
         return gate()
     if x.cmd == "prepare":

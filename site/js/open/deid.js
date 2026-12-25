@@ -703,7 +703,9 @@ function pixelLayout(d, frame) {
   const signed = d.pixelRepresentation === 1 && !!frame.raw;
   let bitsAllocated = d.bitsAllocated > 8 ? 16 : 8;
   let bitsStored = d.bitsStored;
-  let highBit = d.highBit === null ? d.bitsStored - 1 : d.highBit;
+  // decodeFrame hands back only the stored bits, moved down to the bottom of the word, so that is where
+  // the copy says they are.
+  let highBit = d.bitsStored - 1;
   const src = frame.raw || Uint8Array.from(frame.values, (v) => Math.max(0, Math.min(255, Math.round(v))));
   if (!frame.raw) { bitsAllocated = 8; bitsStored = 8; highBit = 7; }
   let shift = 0;

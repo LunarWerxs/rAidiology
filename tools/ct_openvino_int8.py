@@ -45,6 +45,21 @@ def segmenter():
     return s
 
 
+class _PriorSoftmaxed(object):
+    """Wrap a prior-conditioned 1.5 mm CT network so OpenVINO exports (ct, prior) -> probs."""
+    @staticmethod
+    def build(net):
+        import torch
+        import torch.nn as nn
+        class Wrap(nn.Module):
+            def __init__(self, m):
+                super().__init__()
+                self.m = m
+            def forward(self, ct, prior):
+                return torch.softmax(self.m(ct, prior)[0], dim=1)
+        return Wrap(net).eval()
+
+
 def export(a):
     import openvino as ov  # noqa: PLC0415
     import torch  # noqa: PLC0415
@@ -54,12 +69,22 @@ def export(a):
     for k in a.folds:
         models, meta = s.load_models(a.version, [k])
         patch = meta["cfg"]["patch"]
-        graph = ov.convert_model(s.Softmaxed(models[0]).eval(), example_input=torch.zeros(1, 1, patch, patch, patch))
+        has_prior = s.prior_version_of(meta["cfg"]) is not None
+        if has_prior:
+            is_s2d = isinstance(models[0], s.S2DNet)
+            p_dim = patch // 2 if is_s2d else patch
+            ex_ct = torch.zeros(1, 1, patch, patch, patch)
+            ex_pr = torch.zeros(1, p_dim, p_dim, p_dim, dtype=torch.long)
+            graph = ov.convert_model(_PriorSoftmaxed.build(models[0]), example_input=(ex_ct, ex_pr))
+            graph.set_rt_info("ct+prior", ["raidiology", "inputs"])
+        else:
+            graph = ov.convert_model(s.Softmaxed(models[0]).eval(), example_input=torch.zeros(1, 1, patch, patch, patch))
+            graph.set_rt_info("ct", ["raidiology", "inputs"])
         graph.set_rt_info(sha256(os.path.join(s.model_dir(a.version), "fold%d.pt" % k)), ["raidiology", "weights_sha256"])
         graph.set_rt_info(str(patch), ["raidiology", "patch"])
         path = os.path.join(folder(a.version), "fold%d.xml" % k)
         ov.save_model(graph, path, compress_to_fp16=False)
-        print("fold %d -> %s" % (k, path))
+        print("fold %d -> %s (prior=%s)" % (k, path, has_prior))
 
 
 def calib(a):

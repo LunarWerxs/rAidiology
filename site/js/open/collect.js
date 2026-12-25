@@ -83,10 +83,9 @@ export async function fromDataTransfer(dataTransfer) {
   if (!roots.length) return fallback.map((file) => ({ path: file.name, file }));
 
   const out = [];
-  const skipped = [];
-  for (const root of roots) await walk(root, '', out, skipped);
-  // A file the browser refused to hand over cannot be retried here, so it simply drops out;
-  // a folder that could not be listed leaves nothing to show, which the page reports as empty.
+  out.skipped = [];
+  for (const root of roots) await walk(root, '', out, out.skipped);
+  // `skipped` rides on the list so that expand() can name what the browser kept back.
   return out;
 }
 
@@ -94,18 +93,24 @@ export async function fromDataTransfer(dataTransfer) {
 // browser has one. It hands over read-only handles; nothing here can write, and nothing leaves.
 export async function fromDirectoryHandle(handle) {
   const out = [];
+  out.skipped = [];
+  // One folder or file the browser refuses is named and passed over; the rest of the disc still opens.
   const walkHandle = async (dir, prefix) => {
-    for await (const [name, child] of dir.entries()) {
-      const path = `${prefix}/${name}`;
-      if (child.kind === 'directory') {
-        await walkHandle(child, path);
-      } else {
-        try {
-          out.push({ path, file: await child.getFile() });
-        } catch {
-          // A file the browser will not hand over simply drops out, as in a drag and drop.
+    try {
+      for await (const [name, child] of dir.entries()) {
+        const path = `${prefix}/${name}`;
+        if (child.kind === 'directory') {
+          await walkHandle(child, path);
+        } else {
+          try {
+            out.push({ path, file: await child.getFile() });
+          } catch {
+            out.skipped.push({ path, why: 'was kept from this page by the browser.' });
+          }
         }
       }
+    } catch {
+      out.skipped.push({ path: prefix, why: 'is a folder the browser kept this page from listing.' });
     }
   };
   await walkHandle(handle, handle.name || 'scan');
@@ -214,7 +219,10 @@ async function expandZip(path, file, i, total, onProgress, out) {
   try {
     // The fourth argument counts the files inside the ZIP, so a caller can say "12 of 40" rather than a fraction.
     result = await unzip(file, (done, n, inner) => {
-      if (typeof onProgress === 'function') onProgress(i + done / Math.max(n, 1), total, `${path}/${inner}`, { unpacked: done, of: n });
+      // false means stop: throwing is the way out of an unpack.
+      if (typeof onProgress === 'function' && onProgress(i + done / Math.max(n, 1), total, `${path}/${inner}`, { unpacked: done, of: n }) === false) {
+        throw new Error('stopped');
+      }
     }, { headBytes: HEAD_BYTES });
   } catch (err) {
     out.skipped.push({ path, why: `wouldn't open as a ZIP file (${errorText(err)}).` });
@@ -224,20 +232,22 @@ async function expandZip(path, file, i, total, onProgress, out) {
 
 export async function expand(entries, onProgress) {
   const list = Array.from(entries || []);
-  const out = { files: [], skipped: [], bytes: 0 };
+  const out = { files: [], skipped: [...((entries && entries.skipped) || [])], bytes: 0 };
   checkDeclaredSize(list);
 
+  // A caller that answers false wants no more: nothing further is read.
+  let stopped = false;
   const report = (done, path) => {
-    if (typeof onProgress === 'function') onProgress(done, list.length, path);
+    if (typeof onProgress === 'function' && onProgress(done, list.length, path) === false) stopped = true;
   };
 
   // Plain files are read ahead, READ_POOL at a time, while the loop below takes them in order, so
   // the files and the reasons come out in the same order as one at a time.
   const heads = startPool(list.map(({ path, file }) => (
-    notScanReason(path) || isZip(path) ? null : () => readHead(file)
+    notScanReason(path) || isZip(path) ? null : () => (stopped ? null : readHead(file))
   )), READ_POOL);
 
-  for (let i = 0; i < list.length; i++) {
+  for (let i = 0; i < list.length && !stopped; i++) {
     const { path, file } = list[i];
     const notScan = notScanReason(path);
     if (notScan) {

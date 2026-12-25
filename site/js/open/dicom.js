@@ -58,21 +58,27 @@ export const IMPLICIT_VR = Object.freeze({
   '00200037': 'DS', '00200052': 'UI',
   '00280002': 'US', '00280004': 'CS', '00280006': 'US', '00280008': 'IS', '00280010': 'US', '00280011': 'US',
   '00280030': 'DS', '00280100': 'US', '00280101': 'US', '00280102': 'US', '00280103': 'US',
-  '00280120': 'US', '00280301': 'CS', '00281040': 'CS', '00281041': 'SS', '00281050': 'DS', '00281051': 'DS',
+  '00280120': 'US', '00281101': 'US', '00280301': 'CS', '00281040': 'CS', '00281041': 'SS', '00281050': 'DS', '00281051': 'DS',
   '00281052': 'DS', '00281053': 'DS', '00281054': 'LO', '00281201': 'OW', '00281202': 'OW', '00281203': 'OW',
   '00282110': 'CS', '7FE00010': 'OW',
 });
 
-// The VR of an implicit-VR element: the dictionary's, with PixelPaddingValue made signed when the
-// picture's pixels are. Tags come in ascending order, so PixelRepresentation is already in the map.
+// The VR of an implicit-VR element: the dictionary's, with PixelPaddingValue and the colour table's
+// descriptor made signed when the picture's pixels are. Tags come in ascending order, so PixelRepresentation is already in the map.
 function vrOf(key, map) {
   const vr = IMPLICIT_VR[key] || 'UN';
-  if (key === '00280120') {
+  if (key === '00280120' || key === '00281101') {
     const rep = map.get('00280103');
     return rep && rep.bytes.length >= 2 && (rep.bytes[0] | (rep.bytes[1] << 8)) === 1 ? 'SS' : vr;
   }
   return vr;
 }
+
+// The two sequences in which a file of many frames keeps what differs from frame to frame, and the parts of
+// them the viewer reads: position, orientation, pixel size, rescale and window.
+const SHARED_GROUPS = '52009229';
+const FRAME_GROUPS = '52009230';
+const GROUP_PARTS = new Set(['00209113', '00209116', '00289110', '00289145', '00289132']);
 
 function tagKey(group, element) {
   return (group.toString(16).padStart(4, '0') + element.toString(16).padStart(4, '0')).toUpperCase();
@@ -134,8 +140,9 @@ function skipItemContents(view, bytes, p, end, explicit, little) {
 
 // Returns whether the pixel-data tag itself was reached. Tags are stored in ascending order, so once
 // it has been, every tag describe() reads is already in the map: that is how a file's first few
-// kilobytes are known to be enough without reading the rest of it.
-function parseInto(map, view, bytes, start, end, explicit, little, depth) {
+// kilobytes are known to be enough without reading the rest of it. `groups`, when given, receives where
+// the two frame sequences start and end.
+function parseInto(map, view, bytes, start, end, explicit, little, groups = null) {
   let p = start;
   let sawPixelData = false;
   while (p + 8 <= end) {
@@ -170,6 +177,7 @@ function parseInto(map, view, bytes, start, end, explicit, little, depth) {
       // which is walked past because nothing we read lives inside one.
       const from = p;
       const after = skipItems(view, bytes, p, end, explicit, little);
+      if (groups && (key === SHARED_GROUPS || key === FRAME_GROUPS)) groups[key] = [from, after];
       if (key === '7FE00010') {
         const to = Math.max(from, after - 8);     // everything up to the sequence delimiter
         map.set(key, { vr: vr || 'OB', offset: from, length: to - from, encapsulated: true,
@@ -178,7 +186,9 @@ function parseInto(map, view, bytes, start, end, explicit, little, depth) {
       p = after;
       continue;
     }
-    if (vr === 'SQ') {
+    const frameGroup = key === SHARED_GROUPS || key === FRAME_GROUPS;
+    if (vr === 'SQ' || frameGroup) {
+      if (groups && frameGroup && p + len <= end) groups[key] = [p, p + len];
       p += len;                                   // sequences hold no top-level value we read
       continue;
     }
@@ -207,7 +217,7 @@ export function readDataset(bytes) {
       const len = view.getUint16(q + 6, true);
       metaEnd = q + 8 + len + view.getUint32(q + 8, true);
     }
-    parseInto(meta, view, bytes, q, Math.min(metaEnd, bytes.length), true, true, 0);
+    parseInto(meta, view, bytes, q, Math.min(metaEnd, bytes.length), true, true);
     const ts = meta.get('00020010');
     if (ts) transferSyntax = ascii(bytes, ts.offset, ts.length).replace(/\0+$/, '').trim();
     // Walk the meta group again to find where it ends, since the length tag may be absent.
@@ -221,9 +231,43 @@ export function readDataset(bytes) {
   }
   const little = transferSyntax !== '1.2.840.10008.1.2.2';
   const explicit = transferSyntax !== '1.2.840.10008.1.2';
-  const pixelDataSeen = parseInto(elements, view, bytes, p, bytes.length, explicit, little, 0);
+  const groups = {};
+  const pixelDataSeen = parseInto(elements, view, bytes, p, bytes.length, explicit, little, groups);
   return { transferSyntax, transferSyntaxName: transferSyntaxNames[transferSyntax] || transferSyntax,
-           elements, little, explicit, bytes, pixelDataSeen };
+           elements, little, explicit, bytes, pixelDataSeen, groups };
+}
+
+// Where the contents of each item of a sequence start and end.
+function itemsOf(ds, view, [start, end]) {
+  const out = [];
+  let p = start;
+  while (p + 8 <= end && view.getUint16(p, ds.little) === 0xfffe && view.getUint16(p + 2, ds.little) === 0xe000) {
+    const len = view.getUint32(p + 4, ds.little);
+    p += 8;
+    const next = len === 0xffffffff ? skipItemContents(view, ds.bytes, p, end, ds.explicit, ds.little) : p + len;
+    out.push([p, Math.min(end, len === 0xffffffff ? next - 8 : next)]);
+    p = next;
+  }
+  return out;
+}
+
+// The values one item of a frame sequence sets, whichever part they sit in, added to `map`.
+function groupValues(ds, view, [start, end], map) {
+  let p = start;
+  while (p + 8 <= end) {
+    const key = tagKey(view.getUint16(p, ds.little), view.getUint16(p + 2, ds.little));
+    let len = 0;
+    if (!ds.explicit) { len = view.getUint32(p + 4, ds.little); p += 8; }
+    else if (LONG_VR.has(ascii(ds.bytes, p + 4, 2))) { len = view.getUint32(p + 8, ds.little); p += 12; }
+    else { len = view.getUint16(p + 6, ds.little); p += 8; }
+    const next = len === 0xffffffff ? skipItems(view, ds.bytes, p, end, ds.explicit, ds.little) : p + len;
+    if (GROUP_PARTS.has(key)) {
+      const [first] = itemsOf(ds, view, [p, Math.min(end, next)]);
+      if (first) parseInto(map, view, ds.bytes, first[0], first[1], ds.explicit, ds.little);
+    }
+    p = next;
+  }
+  return map;
 }
 
 export function text(elements, key) {
@@ -261,6 +305,23 @@ export function num(elements, key, fallback = null, little = true) {
 
 function dicomDate(s) {
   return /^\d{8}$/.test(s) ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : '';
+}
+
+/** What describe() says of each frame of the file, in the file's order: one entry for an ordinary picture. */
+export function describeFrames(ds) {
+  if (ds.frameInfos) return ds.frameInfos;
+  const whole = describe(ds);
+  const view = new DataView(ds.bytes.buffer, ds.bytes.byteOffset, ds.bytes.byteLength);
+  const groups = ds.groups || {};
+  const shared = new Map();
+  for (const item of groups[SHARED_GROUPS] ? itemsOf(ds, view, groups[SHARED_GROUPS]).slice(0, 1) : []) groupValues(ds, view, item, shared);
+  const own = groups[FRAME_GROUPS] ? itemsOf(ds, view, groups[FRAME_GROUPS]) : [];
+  ds.frameInfos = Array.from({ length: Math.min(whole.numberOfFrames, MAX_FRAMES) }, (_, i) => {
+    if (!shared.size && !own[i]) return whole;
+    const values = new Map([...ds.elements, ...shared]);
+    return describe({ elements: own[i] ? groupValues(ds, view, own[i], values) : values, little: ds.little });
+  });
+  return ds.frameInfos;
 }
 
 export function describe(ds) {
@@ -302,12 +363,19 @@ export function describe(ds) {
   };
 }
 
-// The fragments of an encapsulated pixel-data element, skipping the basic offset table.
+// The most frames one file is opened as. A damaged count could otherwise ask for billions.
+const MAX_FRAMES = 20000;
+
+// The fragments of an encapsulated pixel-data element, skipping the basic offset table, and where each starts
+// counted from the first one, which is how that table counts.
 function fragments(el, little) {
   const b = el.bytes;
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const out = [];
+  const starts = [];
+  const table = [];
   let p = 0;
+  let base = 0;
   let first = true;
   while (p + 8 <= b.length) {
     const group = dv.getUint16(p, little);
@@ -315,15 +383,30 @@ function fragments(el, little) {
     const len = dv.getUint32(p + 4, little);
     p += 8;
     if (group !== 0xfffe || element !== 0xe000) break;
-    if (!(first && len === 0)) {
-      if (first) first = false;                   // a non-empty first item is the offset table
-      else out.push(b.subarray(p, p + len));
-    } else {
+    if (first) {                                  // the first item is the offset table, often empty
       first = false;
+      for (let i = 0; i + 4 <= len && p + i + 4 <= b.length; i += 4) table.push(dv.getUint32(p + i, little));
+      base = p + len;
+    } else {
+      out.push(b.subarray(p, p + len));
+      starts.push(p - 8 - base);
     }
     p += len;
   }
-  return out.length ? out : [b];
+  return out.length ? { pieces: out, starts, table } : { pieces: [b], starts: [0], table: [] };
+}
+
+// The pieces that hold one frame, or null when the file does not say which they are.
+function piecesOf(el, little, frame, count) {
+  const { pieces, starts, table } = fragments(el, little);
+  if (count === 1) return pieces;
+  if (pieces.length === count) return [pieces[frame]];
+  if (table.length === count) {
+    const to = frame + 1 < count ? table[frame + 1] : Infinity;
+    const mine = pieces.filter((_, i) => starts[i] >= table[frame] && starts[i] < to);
+    return mine.length ? mine : null;
+  }
+  return pieces.length < count && pieces[frame] ? [pieces[frame]] : null;    // cut short: one piece a frame
 }
 
 function rleDecode(src, rows, cols, samples, bytesPerSample) {
@@ -334,11 +417,11 @@ function rleDecode(src, rows, cols, samples, bytesPerSample) {
   for (let seg = 0; seg < count; seg++) {
     const from = dv.getUint32(4 + seg * 4, true);
     const to = seg + 1 < count ? dv.getUint32(4 + (seg + 1) * 4, true) : src.length;
-    // Segments run most significant byte first within a sample, samples outermost.
+    // Segments run most significant byte first within a sample, samples outermost, so what comes out
+    // is one whole colour plane after another with big-endian numbers.
     const sample = Math.floor(seg / bytesPerSample);
-    const byteInSample = bytesPerSample - 1 - (seg % bytesPerSample);
-    let o = sample * pixels * bytesPerSample + byteInSample;
-    const stride = samples > 1 ? samples * bytesPerSample : bytesPerSample;
+    let o = sample * pixels * bytesPerSample + (seg % bytesPerSample);
+    const stride = bytesPerSample;
     let p = from;
     while (p < to && o < out.length) {
       const n = dv.getInt8(p); p += 1;
@@ -353,8 +436,8 @@ function rleDecode(src, rows, cols, samples, bytesPerSample) {
   return out;
 }
 
-async function jpegToGrey(fragment, rows, cols) {
-  const bitmap = await createImageBitmap(new Blob([fragment], { type: 'image/jpeg' }));
+async function jpegToGrey(pieces, rows, cols) {
+  const bitmap = await createImageBitmap(new Blob(pieces, { type: 'image/jpeg' }));
   const w = bitmap.width || cols;
   const h = bitmap.height || rows;
   const canvas = new OffscreenCanvas(w, h);
@@ -370,7 +453,11 @@ function paletteTables(ds) {
   const r = nums(e, '00281201', L);
   const g = nums(e, '00281202', L);
   const b = nums(e, '00281203', L);
-  return r.length && g.length && b.length ? { r, g, b } : null;
+  if (!(r.length && g.length && b.length)) return null;
+  // The descriptor's second number is the pixel value the first colour belongs to.
+  let first = nums(e, '00281101', L)[1] || 0;
+  if (first > 32767 && num(e, '00280103', 0, L) === 1) first -= 65536;
+  return { r, g, b, first };
 }
 
 // Typed arrays use the computer's own byte order. Every browser in use is little-endian, but this is
@@ -394,7 +481,7 @@ function storedSamples(buf, from, count, bytesPer, signed, little) {
 }
 
 export async function decodeFrame(ds, frame = 0) {
-  const d = describe(ds);
+  const d = describeFrames(ds)[frame] || describe(ds);
   const el = ds.elements.get('7FE00010');
   if (!el || !d.rows || !d.cols) {
     return { unsupported: 'no pixel data', transferSyntaxName: ds.transferSyntaxName };
@@ -406,7 +493,9 @@ export async function decodeFrame(ds, frame = 0) {
   const got = storedFrame(ds, el, d, samples, frame);
   if (!got) return { unsupported: ds.transferSyntaxName, transferSyntaxName: ds.transferSyntaxName };
   if (got.unsupported) return got;
-  const { stored } = got;
+  const { stored, planar } = got;
+  const unknown = unknownColour(d, samples, palette);
+  if (unknown) return { unsupported: unknown, transferSyntaxName: ds.transferSyntaxName };
 
   // A plain greyscale frame keeps its stored numbers as they are; the viewer turns them into grey
   // levels through a table, which is where rescaling now happens too.
@@ -415,40 +504,111 @@ export async function decodeFrame(ds, frame = 0) {
   // copy, and every 8- or 16-bit integer is exact in a 32-bit float.
   const values = new Float32Array(n * samples);
   values.set(stored);
-  return finish(values, d.cols, d.rows, samples, d, palette, false);
+  return finish(values, d.cols, d.rows, samples, planar ? { ...d, planarConfiguration: 1 } : d, palette, false);
+}
+
+// The colour space, by name, when the viewer cannot turn these numbers into the colours they stand for.
+function unknownColour(d, samples, palette) {
+  const name = d.photometric;
+  if (samples === 1) return name === 'PALETTE COLOR' && !palette ? 'PALETTE COLOR with no color table the viewer reads' : '';
+  const known = samples === 3 && (name === 'RGB' || (d.bitsAllocated === 8 && (name === 'YBR_FULL' || name === 'YBR_FULL_422')));
+  return known ? '' : `${name || 'unnamed'} color`;
+}
+
+// YBR_FULL to RGB in place, by the formula in the DICOM standard (PS3.3 C.7.6.3.1.2).
+function ybrToRgb(values) {
+  const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  for (let i = 0; i < values.length; i += 3) {
+    const y = values[i];
+    const cb = values[i + 1] - 128;
+    const cr = values[i + 2] - 128;
+    values[i] = clamp(y + 1.402 * cr);
+    values[i + 1] = clamp(y - 0.344136 * cb - 0.714136 * cr);
+    values[i + 2] = clamp(y + 1.772 * cb);
+  }
+}
+
+// YBR_FULL_422 keeps two brightness values and then the one pair of colour values they share. This
+// gives every pixel its own three.
+function spread422(stored) {
+  const out = new Uint8Array((stored.length / 4) * 6);
+  for (let i = 0, o = 0; i < stored.length; i += 4, o += 6) {
+    out.set([stored[i], stored[i + 2], stored[i + 3], stored[i + 1], stored[i + 2], stored[i + 3]], o);
+  }
+  return out;
+}
+
+// The bits of each stored number that are the picture: `count` of them, the highest at `high`. The rest of
+// the word is not defined by the file format (old files keep overlays there). Null when the file's three
+// numbers cannot be true together or the word is wider than the viewer can show.
+function bitLayout(d) {
+  const word = d.bitsAllocated;
+  const count = d.bitsStored;
+  const high = d.highBit === null ? count - 1 : d.highBit;
+  const sound = (word === 8 || word === 16) && count >= 1 && count <= word && high >= count - 1 && high < word;
+  return sound ? { word, count, high } : null;
+}
+
+// Keeps only those bits, moved down to the bottom of the word and sign-extended when signed. Numbers
+// that already fill the word are handed back as they are.
+function pictureBits(values, { word, count, high }, signed) {
+  if (count === word && (word === 16 || !signed)) return values;
+  const Type = signed ? (word === 8 ? Int8Array : Int16Array) : values.constructor;
+  const out = new Type(values.length);
+  const shift = high + 1 - count;
+  if (signed) {
+    const spare = 32 - count;
+    for (let i = 0; i < values.length; i++) out[i] = ((values[i] >> shift) << spare) >> spare;
+  } else {
+    const mask = (1 << count) - 1;
+    for (let i = 0; i < values.length; i++) out[i] = (values[i] >> shift) & mask;
+  }
+  return out;
 }
 
 // The stored numbers of one frame of uncompressed or RLE pixel data: { stored }, { unsupported } when
-// the pixel data is cut short, or null for any other transfer syntax.
+// the pixel data is cut short or its numbers are of a kind the viewer can't show, or null for any other
+// transfer syntax. `planar` says the colours come as three whole planes whatever the file's tag says.
 function storedFrame(ds, el, d, samples, frame) {
   const n = d.rows * d.cols;
   const signed = d.pixelRepresentation === 1;
-  if (UNCOMPRESSED.has(ds.transferSyntax) && !el.encapsulated) {
-    const bytesPer = d.bitsAllocated > 8 ? 2 : 1;
-    const per = n * samples * bytesPer;
+  const plain = UNCOMPRESSED.has(ds.transferSyntax) && !el.encapsulated;
+  if (!plain && ds.transferSyntax !== '1.2.840.10008.1.2.5') return null;
+  const bits = bitLayout(d);
+  if (!bits) {
+    const what = d.bitsAllocated === 8 || d.bitsAllocated === 16 ? 'an unusual bit layout' : `${d.bitsAllocated}-bit numbers`;
+    return { unsupported: what, transferSyntaxName: ds.transferSyntaxName };
+  }
+  const bytesPer = bits.word === 16 ? 2 : 1;
+  const shared = d.photometric === 'YBR_FULL_422';
+  // Two pixels share their colour, so it is only defined uncompressed, pixel by pixel, in even rows.
+  if (shared && !(plain && samples === 3 && bits.word === 8 && d.cols % 2 === 0 && d.planarConfiguration === 0)) {
+    return { unsupported: 'YBR_FULL_422 color in a layout the standard does not allow', transferSyntaxName: ds.transferSyntaxName };
+  }
+  if (plain) {
+    const count = n * (shared ? 2 : samples);
+    const per = count * bytesPer;
     const from = el.bytes.byteOffset + frame * per;
     const buf = el.bytes.buffer;
-    if (from + per > buf.byteLength) return { unsupported: 'truncated pixel data', transferSyntaxName: ds.transferSyntaxName };
-    return { stored: storedSamples(buf, from, n * samples, bytesPer, signed, ds.little) };
+    if (from + per > el.bytes.byteOffset + el.bytes.byteLength) return { unsupported: 'truncated pixel data', transferSyntaxName: ds.transferSyntaxName };
+    const stored = pictureBits(storedSamples(buf, from, count, bytesPer, signed, ds.little), bits, signed);
+    return { stored: shared ? spread422(stored) : stored };
   }
-  if (ds.transferSyntax === '1.2.840.10008.1.2.5') {
-    const frags = fragments(el, ds.little);
-    const src = frags[Math.min(frame, frags.length - 1)];
-    const bytesPer = d.bitsAllocated > 8 ? 2 : 1;
-    const raw = rleDecode(src, d.rows, d.cols, samples, bytesPer);
-    // RLE puts the most significant byte first, so its 16-bit samples are big-endian.
-    return { stored: storedSamples(raw.buffer, raw.byteOffset, n * samples, bytesPer, signed, false) };
-  }
-  return null;
+  const pieces = piecesOf(el, ds.little, frame, d.numberOfFrames);
+  if (!pieces) return { unsupported: 'truncated pixel data', transferSyntaxName: ds.transferSyntaxName };
+  const raw = rleDecode(pieces[0], d.rows, d.cols, samples, bytesPer);
+  // RLE puts the most significant byte first, so its 16-bit samples are big-endian.
+  return { stored: pictureBits(storedSamples(raw.buffer, raw.byteOffset, n * samples, bytesPer, signed, false), bits, signed), planar: true };
 }
 
 // A JPEG frame, decoded by the browser into 8-bit pixels.
 async function jpegFrame(ds, el, d, samples, frame) {
-  const frags = fragments(el, ds.little);
-  const src = frags[Math.min(frame, frags.length - 1)];
+  // A picture may be held in several pieces.
+  const pieces = piecesOf(el, ds.little, frame, d.numberOfFrames);
+  if (!pieces) return { unsupported: 'truncated pixel data', transferSyntaxName: ds.transferSyntaxName };
   let rgba;
   try {
-    rgba = await jpegToGrey(src, d.rows, d.cols);
+    rgba = await jpegToGrey(pieces, d.rows, d.cols);
   } catch {
     return { unsupported: 'a JPEG the browser refused', transferSyntaxName: ds.transferSyntaxName };
   }
@@ -520,7 +680,7 @@ function finish(values, width, height, samples, d, palette, alreadyDisplayReady)
       const out = new Float32Array(width * height * 3);
       const top = palette.r.length - 1;
       for (let i = 0; i < width * height; i++) {
-        const k = Math.min(top, Math.max(0, Math.round(values[i])));
+        const k = Math.min(top, Math.max(0, Math.round(values[i]) - palette.first));
         out[i * 3] = palette.r[k]; out[i * 3 + 1] = palette.g[k]; out[i * 3 + 2] = palette.b[k];
       }
       values = out;
@@ -535,6 +695,7 @@ function finish(values, width, height, samples, d, palette, alreadyDisplayReady)
       }
       values = out;
     }
+    if (samples === 3 && d.photometric.startsWith('YBR_FULL')) ybrToRgb(values);
     const { slope, intercept } = rescaleOf(d);
     if (slope !== 1 || intercept !== 0) {
       for (let i = 0; i < values.length; i++) values[i] = values[i] * slope + intercept;

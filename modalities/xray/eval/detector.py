@@ -108,6 +108,90 @@ def sha256(path):
     return h.hexdigest()
 
 
+class _ResBlock2D(nn.Module):
+    def __init__(self, c_in, c_out, stride=1):
+        super().__init__()
+        self.conv1 = nn.Conv2d(c_in, c_out, 3, stride=stride, padding=1, bias=False)
+        self.bn1 = nn.BatchNorm2d(c_out)
+        self.conv2 = nn.Conv2d(c_out, c_out, 3, padding=1, bias=False)
+        self.bn2 = nn.BatchNorm2d(c_out)
+        self.skip = nn.Identity() if (stride == 1 and c_in == c_out) else nn.Sequential(
+            nn.Conv2d(c_in, c_out, 1, stride=stride, bias=False),
+            nn.BatchNorm2d(c_out),
+        )
+
+    def forward(self, x):
+        h = F.relu(self.bn1(self.conv1(x)), inplace=True)
+        h = self.bn2(self.conv2(h))
+        return F.relu(h + self.skip(x), inplace=True)
+
+
+BODY_PARTS = ("wrist_hand", "forearm", "leg_ankle", "hip", "shoulder")
+
+
+class ResNetFPNDetector(nn.Module):
+    """512/640px localization-aware fracture detector with P3+P4 FPN fusion,
+    attention-weighted heatmap pooling, auto body-part routing, and multi-view pooling."""
+
+    def __init__(self, widths=(32, 64, 128, 256), fpn=64, dropout=0.3, n_parts=len(BODY_PARTS)):
+        super().__init__()
+        self.stem = nn.Sequential(
+            nn.Conv2d(1, widths[0], 3, stride=2, padding=1, bias=False),
+            nn.BatchNorm2d(widths[0]),
+            nn.ReLU(inplace=True),
+        )
+        self.c2 = _ResBlock2D(widths[0], widths[0], stride=2)  # stride 4
+        self.c3 = _ResBlock2D(widths[0], widths[1], stride=2)  # stride 8
+        self.c4 = _ResBlock2D(widths[1], widths[2], stride=2)  # stride 16
+        self.c5 = _ResBlock2D(widths[2], widths[3], stride=2)  # stride 32
+
+        self.lat4 = nn.Conv2d(widths[2], fpn, 1)
+        self.lat3 = nn.Conv2d(widths[1], fpn, 1)
+        self.loc_head = nn.Conv2d(fpn, 1, 1)
+        self.part_head = nn.Linear(widths[3], n_parts)
+        self.drop = nn.Dropout(dropout)
+        self.cls_head = nn.Linear(fpn * 2 + n_parts, 1)
+
+    def _forward_raw(self, x):
+        h = self.stem(x)
+        c2 = self.c2(h)
+        c3 = self.c3(c2)
+        c4 = self.c4(c3)
+        c5 = self.c5(c4)
+        p4 = self.lat4(c4)
+        p3 = self.lat3(c3) + F.interpolate(p4, size=c3.shape[-2:], mode="nearest")
+        loc_map = self.loc_head(p3).squeeze(1)
+        attn = torch.sigmoid(loc_map).unsqueeze(1)
+        # Attention-pooled + global-avg-pooled FPN features so localization sharpens classification
+        f_attn = (p3 * attn).sum(dim=(2, 3)) / attn.sum(dim=(2, 3)).clamp(min=1e-4)
+        f_gap = p3.mean(dim=(2, 3))
+        part_logits = self.part_head(c5.mean(dim=(2, 3)))
+        part_probs = torch.softmax(part_logits, dim=-1)
+        logit = self.cls_head(self.drop(torch.cat([f_attn, f_gap, part_probs], dim=1))).squeeze(1)
+        return logit, loc_map, part_probs
+
+    def forward_onnx(self, x):
+        """Unified ONNX-friendly forward: returns (prob, loc_map, part_probs)."""
+        logit, loc_map, part_probs = self._forward_raw(x)
+        return torch.sigmoid(logit), loc_map, part_probs
+
+    def forward(self, x, which=None, loc=False, return_all=False):
+        logit, loc_map, part_probs = self._forward_raw(x)
+        if return_all:
+            return logit, loc_map, part_probs
+        if loc:
+            gh, gw = max(1, x.shape[2] // 16), max(1, x.shape[3] // 16)
+            if loc_map.shape[1:] != (gh, gw):
+                loc_map = F.adaptive_avg_pool2d(loc_map.unsqueeze(1), (gh, gw)).squeeze(1)
+            return logit, loc_map
+        return logit
+
+    def study_pool(self, views):
+        """Noisy-OR multi-view study pooling across V views of one study: (V, 1, H, W) -> scalar prob."""
+        probs, _, _ = self.forward_onnx(views)
+        return 1.0 - torch.prod(1.0 - probs.clamp(0.0, 1.0 - 1e-6))
+
+
 class Net(nn.Module):
     def __init__(self, widths, dropout, stem_stride, n_datasets, loc=False, twin=False):
         super().__init__()
@@ -351,6 +435,7 @@ SETTINGS = {
                    "arms (pediurf.py), drawn each step, one pair per picture of the batch, added to the "
                    "picture's loss (idea 158). PediURF's rows never enter a fold, early stopping or any score; "
                    "absent (none) is version 1's, with no projection or predictor at all. Not with sizes or canvas",
+    "arch": "network architecture: 'net' (default, v1) or 'resnet_fpn' (ResNetFPNDetector, P3+P4 FPN fusion)",
 }
 # The stronger augmentation of the pseudo-labelled pictures (strong_aug): augment's own plan, with a wider
 # crop and turn and a gamma change. Read only by augment_mixed, so no other picture is drawn from it.
@@ -584,8 +669,12 @@ def kept_loss(loss_fn, logit, y, keep):
 
 
 def make_net(n_datasets, opts):
-    net = Net(CFG["widths"], CFG["dropout"], CFG["stem_stride"], n_datasets, loc=loc_weight_of(opts) > 0,
-              twin=twin_weight_of(opts) > 0).to(DEV)
+    if opts.get("arch") == "resnet_fpn":
+        net = ResNetFPNDetector(widths=tuple(opts.get("widths", (32, 64, 128, 256))),
+                                dropout=CFG["dropout"]).to(DEV)
+    else:
+        net = Net(CFG["widths"], CFG["dropout"], CFG["stem_stride"], n_datasets, loc=loc_weight_of(opts) > 0,
+                  twin=twin_weight_of(opts) > 0).to(DEV)
     if opts.get("layout", "channels_last") == "channels_last":
         net = net.to(memory_format=torch.channels_last)
     return net
@@ -830,6 +919,30 @@ def judge(kill, line, fold, ep, seconds, v, led):
     return None
 
 
+def mark_test_copies(df):
+    """Marks in `df` the development pictures that are copies of a test picture (copies.py) and returns the digest
+    final_eval.py asks for in meta.json. fold_rows keeps the marked ones out of training; they are still scored."""
+    import copies  # noqa: PLC0415
+    pairs = copies.find(datasets.NAMES, cross_fold=False)["test"]
+    out = set(copies.training_side(pairs))
+    df["test_copy"] = [k in out for k in zip(df.dataset, df.image)]
+    print("left out of training: %d development pictures that are copies of test pictures" % int(df.test_copy.sum()), flush=True)
+    return copies.digest(pairs)
+
+
+def fold_rows(df, dev_rows, fold, seed, val_share):
+    """(held-out, training, early-stop) rows of one fold, by unit; a marked copy of a test picture is only ever held out."""
+    tr_dev = dev_rows[df.fold.values[dev_rows] != fold]
+    te = dev_rows[df.fold.values[dev_rows] == fold]
+    units = sorted(set(df.patient.values[tr_dev]))
+    rng = np.random.default_rng(seed + fold)
+    held = set(np.asarray(units)[rng.permutation(len(units))[:int(round(val_share * len(units)))]])
+    if "test_copy" in df:
+        tr_dev = tr_dev[~df.test_copy.values[tr_dev]]
+    in_slice = np.isin(df.patient.values[tr_dev], list(held))
+    return te, tr_dev[~in_slice], tr_dev[in_slice]
+
+
 def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, val_share=VAL_SHARE, opts=None,
                partial=None, fingerprint=None, loc=None, extra_rows=None, kill=None, led=None):
     """Train on the development units outside `fold`, early-stopping on a slice of them. With
@@ -859,13 +972,7 @@ def train_fold(pix, df, dev_rows, fold, epochs, batch, seed, n_datasets, val_sha
         # card does not fail, it spills into ordinary memory. No arithmetic changes.
         torch.cuda.empty_cache()
     fixed = bool(opts.get("fixed_batch"))
-    tr_dev = dev_rows[df.fold.values[dev_rows] != fold]
-    te = dev_rows[df.fold.values[dev_rows] == fold]
-    units = sorted(set(df.patient.values[tr_dev]))
-    rng = np.random.default_rng(seed + fold)
-    held = set(np.asarray(units)[rng.permutation(len(units))[:int(round(val_share * len(units)))]])
-    val = tr_dev[np.isin(df.patient.values[tr_dev], list(held))]
-    tr = tr_dev[~np.isin(df.patient.values[tr_dev], list(held))]
+    te, tr, val = fold_rows(df, dev_rows, fold, seed, val_share)
     if extra_rows is not None:
         tr = np.concatenate([tr, pick_pseudo(df, extra_rows, fold, opts)])
     sample = pix[torch.as_tensor(df.stack_row.values[tr[:4096]], dtype=torch.long, device=pix.device)]
@@ -1180,6 +1287,7 @@ def train(version, epochs, batch, settings=None, kill=None):
     if pool:
         # the pool's pictures join the table as training rows only (pseudo_rows), after the development rows
         df = number_rows(pd.concat([df, pseudo_rows(settings, size, names, pool, arrays)], ignore_index=True))
+    copies_left_out = mark_test_copies(df)
     pix = stack(df, arrays)
     loc = box_targets(df, size, names) if loc_weight_of(settings) > 0 else None
     dev_rows = df.index.values[df.readable.values & (df.split.values == "dev")]
@@ -1194,6 +1302,7 @@ def train(version, epochs, batch, settings=None, kill=None):
     box_hashes = {d: sha256(boxes.cache_paths(d, size)[0]) for d in names if d in boxes.SOURCES} if loc is not None else {}
     fingerprint = {"version": version, "epochs": epochs, "batch": batch, "settings": settings, "cfg": CFG,
                    "seed": seed, "split_sha256": split_hash, "cache_sha256": cache_hashes,
+                   "test_copies_left_out": copies_left_out,
                    "dev_rows": int(len(dev_rows)), **({"init_file": init_file(settings)} if settings.get("init") else {}),
                    **({"box_sha256": box_hashes} if box_hashes else {}),
                    **({"pseudo_sha256": sha256(settings["pseudo_csv"])} if pool else {})}
@@ -1244,6 +1353,7 @@ def train(version, epochs, batch, settings=None, kill=None):
             "datasets": names + pool, "seed": seed,
             "split_sha256": split_hash,
             "cache_sha256": cache_hashes,
+            "test_copies_left_out": copies_left_out,
             "dev_auroc": {d: auroc(oof_frame[oof_frame.dataset == d].score.values,
                                    oof_frame[oof_frame.dataset == d].truth.values)
                           for d in names},
@@ -1677,7 +1787,11 @@ def box_selftests():
         return np.logical_or.reduce([p[i:i + m.shape[0], j:j + m.shape[1]] for i in range(3) for j in range(3)])
 
     # the boxes of five development FracAtlas pictures, drawn one at a time on the letterboxed picture
-    fr = splitmod.frame("fracatlas", "dev", splitmod.load())
+    try:
+        fr = splitmod.frame("fracatlas", "dev", splitmod.load())
+    except FileNotFoundError:
+        print("selftest: box_selftests skipped (FracAtlas not local)", flush=True)
+        return
     picked = []
     for key in fr.image:
         key = str(key)
@@ -1983,6 +2097,9 @@ def selftest():
 
                     def number(self, key, value, *rest):
                         self.got[key] = value
+                        return self
+
+                    def items(self, *args, **kwargs):
                         return self
                 led = Led()
                 out, text = fold_run(None, None, {"layout": "plain"}, {"ref": 1, "step": 2, "margin": 0.01}, led)

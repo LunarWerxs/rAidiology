@@ -2,12 +2,12 @@
 
 This page is for the maintainers of rAidiology. It lists the steps of a release, in order. Nothing is published until a maintainer has read the list of files in step c and said yes.
 
-Models and code are released under the [PolyForm Noncommercial License 1.0.0](../LICENSE). The models are not a medical device.
+Models and code are released under the [rAidiology Software License (Proprietary — All Rights Reserved)](../LICENSE). The models are not a medical device.
 
 A release has three parts:
 
 - the code: a clean copy of the repository on GitHub, with no history,
-- the models: one gated repository per model on Hugging Face. A free model's gate is automatic: a person accepts the licence and downloads. A paid model (the covered list in Schedule A of [COMMERCIAL-LICENSE.md](../COMMERCIAL-LICENSE.md)) is on request, in a repository named `rAidiology-<card>`: `huggingface/review_requests.py` approves universities, schools, public research and health bodies and governments by their email address and declines everyone else with the way to the commercial licence, on a timer `huggingface/publish.py` installs after the first paid push. The export in step c refuses every weight file,
+- the models: one gated repository per model on Hugging Face. A free model's gate is automatic: a person accepts the licence and downloads. A paid model (the covered list in Schedule A of [COMMERCIAL-LICENSE.md](../COMMERCIAL-LICENSE.md)) is on request, in a repository named `rAidiology-<card>`: `huggingface/review_requests.py` approves universities, schools, registered charities and non-profit public research organizations by their email address and declines everyone else with the way to the commercial licence, on a timer `huggingface/publish.py` installs after the first paid push. The export in step c refuses every weight file,
 - the paperwork: [CONTRIBUTING.md](../CONTRIBUTING.md) and [CLA.md](../CLA.md).
 
 Two of the tools below (the provenance scripts in step b and the export script in step c) live in the maintainers' working copy. They are not part of this public repository.

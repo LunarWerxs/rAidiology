@@ -2,9 +2,11 @@
 pipeline works on any spine MRI export (not just the folder layout of one CD).
 
 Each series gets: region (C / T / L / X), plane (sagittal / axial / coronal / mixed),
-sequence (T1 / T2 / STIR / other), a stable name like "L_S03_SAG_T2", and its files in the
+sequence (T1 / T2 / STIR / other), a stable name like "L_S03_SAG_T2_1a2b3c4d" (the end is a short hash of the series
+id, so two series never share a file), and its files in the
 order they sit along the slice normal (the same order the NIfTI and the web stacks use)."""
 import collections
+import hashlib
 import os
 import re
 
@@ -12,17 +14,27 @@ import numpy as np
 import pydicom
 
 MR_STORAGE = "1.2.840.10008.5.1.4.1.1.4"
-REGION_WORDS = [("C", ("cervical", "c-spine", "c spine", "neck")),
-                ("T", ("thoracic", "t-spine", "t spine", "dorsal")),
-                ("L", ("lumbar", "l-spine", "l spine", "lumbosacral", "sacrum"))]
+# whole words (after turning every other character into a space): "thoracic spine" must not read as "c spine"
+REGION_WORDS = [("C", ("cervical", "c spine", "cspine", "cervicalspine", "neck")),
+                ("T", ("thoracic", "t spine", "tspine", "thoracicspine", "cervicothoracic", "ctspine", "dorsal")),
+                ("L", ("lumbar", "l spine", "lspine", "lumbarspine", "lumbosacral", "lsspine", "sspine", "sacrum",
+                       "thoracolumbar", "tlspine"))]
 
 
 def region_of(d):
-    text = " ".join(str(getattr(d, k, "")) for k in ("StudyDescription", "BodyPartExamined", "SeriesDescription", "ProtocolName")).lower()
-    for code, words in REGION_WORDS:
-        if any(w in text for w in words):
-            return code
+    """C, T, L, or X. The series' own words come first, then the body part, then the study (which may name several
+    regions); a step that names none or more than one is passed over."""
+    for fields in (("SeriesDescription", "ProtocolName"), ("BodyPartExamined",), ("StudyDescription",)):
+        text = " " + re.sub(r"[^a-z0-9]+", " ", " | ".join(str(getattr(d, k, "")) for k in fields).lower()) + " "
+        found = [code for code, words in REGION_WORDS if any(f" {w} " in text for w in words)]
+        if len(found) == 1:
+            return found[0]
     return "X"
+
+
+def plain_name(name):
+    """A series name without the hash of its id: "L_S03_SAG_T2_1a2b3c4d" -> "L_S03_SAG_T2"."""
+    return re.sub(r"_[0-9a-f]{8}$", "", name)
 
 
 def sequence_of(d):
@@ -68,7 +80,7 @@ def scan(cd_root):
             continue
         groups[str(d.SeriesInstanceUID)].append((d, p))
     out = []
-    for items in groups.values():
+    for uid, items in groups.items():
         d0 = items[0][0]
         planes = {plane_of(np.array(d.ImageOrientationPatient, float)) for d, _ in items}
         plane = planes.pop() if len(planes) == 1 else "mixed"
@@ -78,7 +90,7 @@ def scan(cd_root):
         region, seq = region_of(d0), sequence_of(d0)
         desc = "".join(ch if ch.isalnum() else "_" for ch in str(getattr(d0, "SeriesDescription", "series"))).strip("_")
         out.append({
-            "name": f"{region}_S{int(getattr(d0, 'SeriesNumber', 0) or 0):02d}_{desc}",
+            "name": f"{region}_S{int(getattr(d0, 'SeriesNumber', 0) or 0):02d}_{desc}_{hashlib.sha1(uid.encode()).hexdigest()[:8]}",
             "region": region, "plane": plane, "sequence": seq,
             "description": str(getattr(d0, "SeriesDescription", "")),
             "files": [p for _, p in items], "count": len(items),

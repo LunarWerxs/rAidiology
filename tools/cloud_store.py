@@ -47,6 +47,7 @@ Usage:
 import argparse
 import contextlib
 import fnmatch
+import datetime
 import gzip
 import hashlib
 import io
@@ -82,6 +83,7 @@ AHEAD = max(64, 2 * PREFETCH)  # how far in front of the writer they are read (a
 # botocore's own 10 tries all go to it: on 2026-10-27 omama-db-2d-1024 lost shard 46 to ConnectionClosedError
 # on part 5 of one upload while the other shards went up beside it. A fresh upload can land on another vault
 SEND_TRIES = 3
+PULL_TRIES = 6                 # read retries for transient B2 HTTP 503 blips on shard pulls
 SEND_WAIT = 60                 # seconds before the second try, doubled before each one after
 # localize keeps a loose folder holding a file written later than this before its set's first shard went up: the
 # file may have changed after it was read (a cold set's files are days old; a false keep costs nothing)
@@ -253,6 +255,47 @@ def stamp(files):
     return {"files": str(len(files)), "srcbytes": str(sum(n for _, n in files)), "paths": h}
 
 
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while b := f.read(READ):
+            h.update(b)
+    return h.hexdigest()
+
+
+def mtime_of(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return float("inf")
+
+
+def changed(src, listing, rows, since):
+    """The files of `listing` (walk with times) that the bucket's index `rows` ({path: row}) does not hold as they are:
+    new, another size, or other content. Content is read only for a file written after `since` (None: every file), so a
+    repeat push does not read a whole cold set again. One that cannot be read counts as changed: pack judges it."""
+    out = []
+    for rel, n, mtime in listing:
+        r = rows.get(rel)
+        same = r is not None and r["n"] == n
+        if same and "h" in r and (since is None or mtime > since):
+            try:
+                same = digest(os.path.join(src, rel)) == r["h"]
+            except OSError:
+                same = False
+        if not same:
+            out.append(rel)
+    return out
+
+
+def readable(path):
+    try:
+        digest(path)
+    except OSError:
+        return False
+    return True
+
+
 class Hashing(io.RawIOBase):
     """A write-only file that hashes what passes through it and knows its position (tarfile asks tell())."""
 
@@ -366,19 +409,36 @@ def _push(src, name, prefix, shard_gb, uploads, force):
     s3, bucket = client()
     base = f"{prefix}/{name}"
     m = not force and head(s3, bucket, f"{base}/manifest.json") and get_json(s3, bucket, f"{base}/manifest.json")
+    resend = set()                     # files whose shard is never taken as already up
     if m and m["files"]:               # a 0-file manifest (an empty folder pushed by an older run) never blocks a push
-        if os.path.normcase(m["source"]) == os.path.normcase(os.path.abspath(src)):
-            print(f"{name}: already complete in the bucket", flush=True)
+        # "complete" is said only after the folder is compared with the stored index: by path and size, and by content
+        # for a file written since that push
+        rows = {r["p"]: r for r in index_of(s3, bucket, base, zip_ok=True)}
+        made = m.get("made")
+        since = datetime.datetime.strptime(made, "%Y-%m-%dT%H:%M:%S%z").timestamp() - CHANGED_SLACK if made else None
+        listing = walk(src, times=True)
+        new = changed(src, listing, rows, since)
+        left_out = set(m.get("unreadable") or [])   # listed as left out: news only once they can be read
+        new = [r for r in new if r not in left_out or readable(os.path.join(src, r))]
+        here = os.path.normcase(m["source"]) == os.path.normcase(os.path.abspath(src))
+        if not new:
+            print(f"{name}: already complete in the bucket" if here else
+                  f"{name}: already complete in the bucket (from {m['source']}); nothing more here", flush=True)
             return True
+        size = sum(n for r, n, _ in listing if r in set(new))
         # the same set name on two disks (2026-10-26: 8 names on both G: and H:, 7 of them empty leftovers on G:)
-        have = {(r["p"], r["n"]) for r in index_of(s3, bucket, base)}
-        extra = [f for f in walk(src) if f not in have]
-        if not extra:
-            print(f"{name}: already complete in the bucket (from {m['source']}); nothing more here", flush=True)
-            return True
-        print(f"{name}: NOT complete: the bucket's {name} came from {m['source']}, and {len(extra):,} files here "
-              f"({sum(n for _, n in extra) / 1e9:.2f} GB) are not in it; push this folder under its own --name", flush=True)
-        return False
+        if not here:
+            print(f"{name}: NOT complete: the bucket's {name} came from {m['source']}, and {len(new):,} files here "
+                  f"({size / 1e9:.2f} GB) are not in it; push this folder under its own --name", flush=True)
+            return False
+        gone = set(rows) - {r for r, _, _ in listing}
+        if gone:                       # pushing over it would drop those from the bucket's set
+            print(f"{name}: NOT complete: {len(new):,} files here are new or changed and {len(gone):,} in the bucket "
+                  f"are not here; nothing sent. --force replaces the bucket's set with this folder", flush=True)
+            return False
+        print(f"{name}: {len(new):,} files ({size / 1e9:.2f} GB) are new or changed since the push; sending them",
+              flush=True)
+        resend = set(new)
     t0 = time.time()
     # a run cut off mid-shard (a reboot, a kill) leaves that upload's parts in the bucket, billed like files and never
     # finished; this run sends the shard again, so cancel them (only uploads begun before this run, under this set)
@@ -452,9 +512,17 @@ def _push(src, name, prefix, shard_gb, uploads, force):
                 h = head(s3, bucket, f"{base}/shard-{i:05d}.tar")
                 if (h and "sha256" in h["Metadata"] and all(h["Metadata"].get(k) == v for k, v in meta.items())
                         and head(s3, bucket, f"{base}/shard-{i:05d}.idx.json.gz")):
-                    done[i] = (h["Metadata"]["sha256"], get_json(s3, bucket, f"{base}/shard-{i:05d}.idx.json.gz"))
-                    print(f"{name}: shard {i + 1}/{len(shards)} already up", flush=True)
-                    continue
+                    # the stamp is counts, bytes and paths only: the content is compared too, for every file under
+                    # --force, else for one written since the shard went up
+                    rows = get_json(s3, bucket, f"{base}/shard-{i:05d}.idx.json.gz")
+                    up = h.get("LastModified")
+                    since = None if force or not up else up.timestamp() - CHANGED_SLACK
+                    if not resend & {r for r, _ in part} and not changed(
+                            src, [(r, n, mtime_of(os.path.join(src, r))) for r, n in part],
+                            {r["p"]: r for r in rows}, since):
+                        done[i] = (h["Metadata"]["sha256"], rows)
+                        print(f"{name}: shard {i + 1}/{len(shards)} already up", flush=True)
+                        continue
                 if errors:
                     break
                 staged = os.path.join(STAGE, f"{name}.shard-{i:05d}.tar")
@@ -639,7 +707,7 @@ def pull_urls(plan_file, to, jobs):
         want = {r["p"]: r for r in shard["files"] if not have(r)}
         if not want:
             return
-        for attempt in range(1, SEND_TRIES + 1):
+        for attempt in range(1, PULL_TRIES + 1):
             try:
                 with urllib.request.urlopen(shard["url"], timeout=120) as body, \
                         tarfile.open(fileobj=body, mode="r|") as tf:
@@ -666,14 +734,14 @@ def pull_urls(plan_file, to, jobs):
                         if not ok:
                             print(f"MISMATCH {m.name}", flush=True)
                 break
-            except Exception as ex:  # noqa: BLE001  a dropped link is retried; the shard fails after SEND_TRIES
+            except Exception as ex:  # noqa: BLE001  a dropped link is retried; the shard fails after PULL_TRIES
                 print(f"shard {shard['s']}: try {attempt} failed: {type(ex).__name__}: {ex}", flush=True)
                 want = {p: r for p, r in want.items() if not have(r)}
-                if attempt == SEND_TRIES:
+                if attempt == PULL_TRIES:
                     with lock:
                         tally["failed"] += 1
                 else:
-                    time.sleep(SEND_WAIT // 6 * attempt)
+                    time.sleep(min(60, 5 * (2 ** (attempt - 1))))
         with lock:
             secs = time.time() - t0
             print(f"shard {shard['s']} done: {tally['bytes'] / 1e9:.1f} GB so far, "

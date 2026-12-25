@@ -120,10 +120,89 @@ def disc_label(level):
         else 100 if level == 25 else 0
 
 
-def vertebra_label(index):
-    """TotalSpineSeg id of vertebra `index` (1 = C1 ... 8 = T1 ... 20 = L1 ... 24 = L5); 0 outside C1-L5 (no sacrum in v2)."""
+def vertebra_label(index, include_sacrum=False):
+    """TotalSpineSeg id of vertebra `index` (1 = C1 ... 8 = T1 ... 20 = L1 ... 24 = L5; 25 = sacrum id 50 when enabled)."""
     index = int(index)
+    if index == 25 and include_sacrum:
+        return 50
     return 10 + index if 1 <= index <= 7 else 13 + index if 8 <= index <= 19 else 21 + index if 20 <= index <= 24 else 0
+
+
+def anchor_from_sacrum(seg):
+    """Return L5-S1 anchor centroid when both sacrum (id 50) and L5 (id 45) or lowest disc exist."""
+    sac = (seg == 50)
+    if not sac.any():
+        return None
+    nz = np.argwhere(sac)
+    return nz.mean(axis=0)
+
+
+def build_outliner3d(in_ch=1, width=24, n_classes=6):
+    """Anisotropic 3D residual U-Net (Outliner3D) with 6 seg classes (incl. sacrum=5), HEAT, and LEVEL.
+
+    Uses (1, 2, 2) pooling on early stages to respect sagittal MRI anisotropy (~3-4 mm through-plane
+    vs ~0.5-1 mm in-plane) and (2, 2, 2) deeper pooling."""
+    import torch  # noqa: PLC0415
+    import torch.nn as nn  # noqa: PLC0415
+
+    class _B3D(nn.Module):
+        def __init__(self, ci, co):
+            super().__init__()
+            self.net = nn.Sequential(
+                nn.Conv3d(ci, co, 3, padding=1, bias=False),
+                nn.InstanceNorm3d(co, affine=True),
+                nn.LeakyReLU(0.01, inplace=True),
+                nn.Conv3d(co, co, 3, padding=1, bias=False),
+                nn.InstanceNorm3d(co, affine=True),
+            )
+            self.skip = nn.Identity() if ci == co else nn.Conv3d(ci, co, 1, bias=False)
+
+        def forward(self, x):
+            return nn.functional.leaky_relu(self.net(x) + self.skip(x), 0.01, inplace=True)
+
+    class Outliner3D(nn.Module):
+        def __init__(self):
+            super().__init__()
+            w = width
+            self.e1 = _B3D(in_ch, w)
+            self.p1 = nn.MaxPool3d((1, 2, 2))
+            self.e2 = _B3D(w, w * 2)
+            self.p2 = nn.MaxPool3d((1, 2, 2))
+            self.e3 = _B3D(w * 2, w * 4)
+            self.p3 = nn.MaxPool3d((2, 2, 2))
+            self.bot = _B3D(w * 4, w * 6)
+            self.u3 = nn.ConvTranspose3d(w * 6, w * 4, (2, 2, 2), stride=(2, 2, 2))
+            self.d3 = _B3D(w * 8, w * 4)
+            self.u2 = nn.ConvTranspose3d(w * 4, w * 2, (1, 2, 2), stride=(1, 2, 2))
+            self.d2 = _B3D(w * 4, w * 2)
+            self.u1 = nn.ConvTranspose3d(w * 2, w, (1, 2, 2), stride=(1, 2, 2))
+            self.d1 = _B3D(w * 2, w)
+            # n_classes seg logits + HEAT (1) + LEVEL (1)
+            self.head = nn.Conv3d(w, n_classes + 2, 1)
+
+        def forward(self, x):
+            s1 = self.e1(x)
+            s2 = self.e2(self.p1(s1))
+            s3 = self.e3(self.p2(s2))
+            b = self.bot(self.p3(s3))
+            x = self.d3(torch.cat([self._fit(self.u3(b), s3), s3], dim=1))
+            x = self.d2(torch.cat([self._fit(self.u2(x), s2), s2], dim=1))
+            x = self.d1(torch.cat([self._fit(self.u1(x), s1), s1], dim=1))
+            return self.head(x)
+
+        @staticmethod
+        def _fit(up, ref):
+            if up.shape[2:] != ref.shape[2:]:
+                return nn.functional.interpolate(up, size=ref.shape[2:], mode="trilinear", align_corners=False)
+            return up
+
+    return Outliner3D()
+
+
+def total_mri_available():
+    """True when CC BY 4.0 totalsegmentator-mri-v3 is staged locally."""
+    root = os.environ.get("TOTALSEG_MRI_ROOT", os.path.join(paths.DATASETS, "public", "totalsegmentator-mri-v3"))
+    return os.path.isdir(root)
 
 
 DISC_OF = np.array([disc_label(v) for v in range(27)], np.uint16)

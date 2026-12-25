@@ -44,7 +44,7 @@ NOT_A_DEVICE = ("Not a medical device. rAidiology is for education and research,
                 "person to take anything they are worried about to a doctor.")
 MAX_FILES = 20000
 MAX_IMAGES = 12        # images scored per series in one call, so a long series cannot stall the client
-CT_VERSION = 1
+CT_VERSION = int(os.environ.get("RAIDIOLOGY_CT_VERSION", "1"))
 CT_SEGMENTER = os.path.join(ROOT, "modalities", "ct", "eval", "segmenter.py")
 CT_FACTS = os.path.join(ROOT, "modalities", "ct", "models", "segmenter-v%d.json" % CT_VERSION)
 CT_SECONDS = 3600      # a whole-body CT on a slow processor; the reading itself says how long it took
@@ -79,6 +79,30 @@ def _worth_reading(path):
     except OSError:
         return False
     return head[128:132] == b"DICM" or not head.startswith(NOT_DICOM)
+
+
+# The packages a feature needs are listed once, in the requirements files beside this one: the person
+# installs from them and the check before a long job reads the same lists.
+MODULE_OF = {"pillow": "PIL", "scikit-image": "skimage"}
+
+
+def _requirements(name):
+    out = []
+    with open(os.path.join(ROOT, "mcp", name), encoding="utf-8") as f:
+        for line in f:
+            line = line.split("#")[0].strip()
+            if line.startswith("-r "):
+                out += _requirements(line[3:].strip())
+            elif line:
+                out.append(line)
+    return out
+
+
+def _need(doing, name):
+    missing = [m for m in _requirements(name) if importlib.util.find_spec(MODULE_OF.get(m, m)) is None]
+    if missing:
+        raise ValueError("%s needs %s in the Python that runs this server: pip install -r %s"
+                         % (doing, ", ".join(missing), os.path.join(ROOT, "mcp", name)))
 
 
 def _dicom_files(folder):
@@ -149,17 +173,30 @@ def _facts_of(d, path):
         "modality": str(_tag(d, "Modality")),
         "description": str(_tag(d, "SeriesDescription") or _tag(d, "StudyDescription") or "untitled"),
         "body_part": str(_tag(d, "BodyPartExamined")),
+        "acquisition": str(d.get("AcquisitionNumber", "")),
+        "pixel": tuple(round(float(v), 4) for v in _tag(d, "PixelSpacing", [])),
         "iop": [float(v) for v in _tag(d, "ImageOrientationPatient", [])],
         "ipp": [float(v) for v in _tag(d, "ImagePositionPatient", [])],
         "sop": str(_tag(d, "SOPInstanceUID")), "match": _match_uid(d),
     }
 
 
+_TEMP = []
+
+
+def _temp_folder():
+    """A temporary folder that is removed when the server stops. It is noted before anything goes into
+    it, so a job that fails half way leaves nothing behind either."""
+    _TEMP.append(tempfile.mkdtemp(prefix="raidiology-"))
+    return _TEMP[-1]
+
+
 def _cleanup():
-    """Take every unpacked copy of somebody's scan off the disk when the server stops. Nothing
-    deletes a mkdtemp folder on its own, and these hold medical images."""
-    for folder in list(_UNPACKED.values()):
+    """Take every unpacked copy and picture of somebody's scan off the disk when the server stops.
+    Nothing deletes a mkdtemp folder on its own, and these hold medical images."""
+    for folder in _TEMP:
         shutil.rmtree(folder, ignore_errors=True)
+    _TEMP.clear()
     _UNPACKED.clear()
 
 
@@ -181,7 +218,7 @@ def _open_folder(path):
     key = (os.path.abspath(path), st.st_size, int(st.st_mtime))
     if key in _UNPACKED and os.path.isdir(_UNPACKED[key]):
         return _UNPACKED[key], "The ZIP was already unpacked on this machine for this session."
-    tmp = tempfile.mkdtemp(prefix="raidiology-")
+    tmp = _temp_folder()
     with zipfile.ZipFile(path) as z:
         for n in z.namelist():
             p = os.path.normpath(os.path.join(tmp, n))
@@ -207,11 +244,13 @@ def tool_about(_args):
                "the same pictures scored 0.690. Your eyes are for the explanation; the grade comes "
                "from the model that was measured.",
         "scan_types": {"xray": "a fracture detector, scored and shipping (read_xray)",
-                       "spine_mri": "measurements, a disc grader and a 3D view, but they need a "
-                                    "graphics card and are not in this server yet",
-                       "ct": "an organ and bone labeller, scored and shipping (read_ct): 0.77 mean "
-                             "Dice on 89 held-out scans. It says where each organ and bone is, not "
-                             "whether anything is wrong with it"},
+                       "chest_xray": "not available yet (read_chest_xray cannot read a scan)",
+                       "mammography": "not available yet (read_mammo cannot read a scan)",
+                       "spine_xray": "not available yet (read_spine_xray cannot read a scan)",
+                       "spine_mri": "not available yet (read_spine_mri only checks what is installed)",
+                       "lung_nodules": "not available yet (read_lung_nodules cannot read a scan)",
+                       "ct": "organ and bone labeller (read_ct) plus 3D .glb export (build_3d_meshes)",
+                       "longitudinal": "prior-vs-current nodule VDT & spine deltas (compare_scans)"},
         "not_a_medical_device": NOT_A_DEVICE,
     }
 
@@ -244,8 +283,8 @@ def tool_find_scans(args):
     return {
         "folder": folder, "files_looked_at": looked, "series": out,
         "note": (note + " No name, patient number or date of birth is read from these files.").strip(),
-        "next": "read_xray works on a series whose modality is CR, DX or RG, and read_ct on one whose "
-                "modality is CT. MR is not in this server yet.",
+        "next": "read_xray works on CR, DX or RG; read_ct on CT. There is no reader yet for chest X-rays, "
+                "mammograms, spine X-rays, spine MRI or lung nodules.",
         "not_a_medical_device": NOT_A_DEVICE,
     }
 
@@ -259,6 +298,42 @@ def _series_facts(path, series_id):
     folder, _ = _open_folder(path)
     _, facts = _headers(folder)
     return sorted((f for f in facts if f["series"] == series_id), key=lambda f: (f["number"], f["path"]))
+
+
+XRAY_TYPES = ("CR", "DX", "RG")     # plain radiographs, the only thing the detector was measured on
+
+
+def _radiographs_only(paths):
+    """Refuses what the fracture detector was never measured on, before anything is scored: it would
+    answer about a CT or a mammogram as readily as about a wrist. Returns what to tell the person about
+    files whose type cannot be known, or ""."""
+    import pydicom  # noqa: PLC0415
+    from PIL import Image  # noqa: PLC0415
+    from pydicom.misc import is_dicom  # noqa: PLC0415
+    pictures = False
+    for p in paths:
+        name = os.path.basename(p)
+        kind, frames = None, 1
+        if not is_dicom(p):             # as prepare.read_any: a picture first, then DICOM without a preamble
+            try:
+                with Image.open(p) as im:
+                    # a camera's MPO is one photograph with a small second copy inside, not a film
+                    kind, frames = "picture", 1 if im.format == "MPO" else getattr(im, "n_frames", 1)
+            except OSError:
+                pass
+        if kind is None:
+            d = pydicom.dcmread(p, stop_before_pixels=True, force=True)
+            kind, frames = str(d.get("Modality", "") or ""), int(d.get("NumberOfFrames") or 1)
+            if kind not in XRAY_TYPES:
+                raise ValueError("Nothing was read. The fracture detector reads plain X-rays only (CR, DX or RG), "
+                                 "and %s %s." % (name, "is marked %s" % kind if kind else
+                                                 "does not say what kind of scan it is"))
+        if frames > 1:
+            raise ValueError("Nothing was read. %s holds %d frames, and the fracture detector reads one "
+                             "plain X-ray at a time." % (name, frames))
+        pictures = pictures or kind == "picture"
+    return ("This is an ordinary image file, so the type of scan could not be checked. The answer only "
+            "means something if it is a plain X-ray." if pictures else "")
 
 
 def tool_read_xray(args):
@@ -278,6 +353,7 @@ def tool_read_xray(args):
         if not paths:
             raise ValueError("No images found for series %s under %s"
                              % (args.get("series_id"), args.get("path")))
+    unchecked = _radiographs_only(paths[:MAX_IMAGES])
     rows, meta = reader.score_images(paths[:MAX_IMAGES], 1, profile)
     worst = max(rows, key=lambda r: r["score"]) if rows else None
     cut = len(paths) > len(rows)
@@ -285,9 +361,10 @@ def tool_read_xray(args):
         "images_in_series": len(paths),
         "images_read": len(rows),
         "whole_series_read": not cut,
-        "note": ("Only the first %d of %d images were read, so this answer is about those, not the "
-                 "whole series. Ask again with a file to read a particular one."
-                 % (len(rows), len(paths))) if cut else "",
+        "note": " ".join(n for n in (
+            ("Only the first %d of %d images were read, so this answer is about those, not the "
+             "whole series. Ask again with a file to read a particular one."
+             % (len(rows), len(paths))) if cut else "", unchecked) if n),
         "per_image": [{"file": os.path.basename(r["path"]), "score": r["score"],
                        "fracture": r["fracture"]} for r in rows],
         "answer": ("A fracture is likely on at least one of the images read." if worst and worst["fracture"]
@@ -322,10 +399,10 @@ def tool_render_slice(args):
             raise ValueError("No images found for that series.")
         path = files[min(int(args.get("index", 0)), len(files) - 1)]
     pix, kind = prepare.read_any(path, prepare.SIZE)
-    out = os.path.join(tempfile.mkdtemp(prefix="raidiology-"), "slice.png")
+    out = os.path.join(_temp_folder(), "slice.png")
     Image.fromarray(pix).save(out)
     return {
-        "png": out, "read_as": kind,
+        "png": out, "read_as": kind, "note": "The picture is deleted when this server stops.",
         "this_is_for_describing_only": "Look at it and describe what you see for the person, but the "
                                        "yes or no about a fracture must come from read_xray. A model "
                                        "reading this picture by eye scored 0.690 where the measured "
@@ -340,7 +417,11 @@ def _ct_volume(path, series_id, folder):
     wrong order is a different body); SimpleITK then reads them and places them in space (ITK's DICOM
     geometry, the reference implementation), and the file it writes holds the pixels and their
     geometry, no tag of the originals. Returns (file, the series' images in image-number order, the
-    same in the order the volume stacks them, or None for one file holding every slice)."""
+    ones the volume is built from in the order it stacks them, or None for one file holding every slice).
+
+    Only one evenly spaced stack goes in (core/dicom/stacks.py, the training copies' rule): joined at
+    one average spacing, a series with a gap or two passes gives a stretched or squashed body, and every
+    millilitre in the answer with it."""
     import SimpleITK as sitk  # noqa: PLC0415  arkitect-allow: test-floor-loosened - a CT-only dependency, imported only when a CT is read
     facts = _series_facts(path, series_id)
     if not facts:
@@ -355,7 +436,18 @@ def _ct_volume(path, series_id, folder):
             if len(f["iop"]) != 6 or len(f["ipp"]) != 3:
                 raise ValueError("%s says nothing about where its slice is, so the series cannot be put "
                                  "together into a volume." % os.path.basename(f["path"]))
-        stacked = sorted(facts, key=lambda f: _along_normal(f["iop"], f["ipp"]))
+        from core.dicom import stacks  # noqa: PLC0415
+        runs = stacks.split([(f["iop"], f["acquisition"], f["ipp"], f["number"], f["path"], (f["size"], f["pixel"]))
+                             for f in facts], join_acquisitions=True)
+        if not runs:
+            raise ValueError("Nothing was read. A CT needs %d or more evenly spaced slices in one stack, and "
+                             "this series of %d images has no such stack." % (stacks.MIN_CT_SLICES, len(facts)))
+        by_path = {f["path"]: f for f in facts}
+        stacked = [by_path[p] for p in runs[0]]
+        if stacks.tilted(stacked[0]["iop"], [f["ipp"] for f in stacked]):
+            raise ValueError("Nothing was read. The scanner was tilted for this series, so its slices do not "
+                             "stack straight and sizes worked out from them would be wrong. If the disc has "
+                             "another CT series without the tilt, read that one.")
         reader = sitk.ImageSeriesReader()
         reader.SetFileNames([f["path"] for f in stacked])
         img = reader.Execute()
@@ -367,24 +459,38 @@ def _ct_volume(path, series_id, folder):
     return out, facts, stacked
 
 
-def _along_normal(iop, ipp):
-    """How far along the slices' normal (row direction x column direction) a slice's corner is."""
-    r, c = iop[:3], iop[3:]
-    n = (r[1] * c[2] - r[2] * c[1], r[2] * c[0] - r[0] * c[2], r[0] * c[1] - r[1] * c[0])
-    return sum(a * b for a, b in zip(n, ipp))
+def _spans(numbers):
+    """Image numbers as a person reads them: "1 to 25, 31"."""
+    spans = []
+    for n in sorted(numbers):
+        if spans and n <= spans[-1][1] + 1:
+            spans[-1][1] = n
+        else:
+            spans.append([n, n])
+    return ", ".join("%d to %d" % (a, b) if b > a else "%d" % a for a, b in spans)
+
+
+def _left_out(numbered, stacked):
+    """What to say when only part of a series went into the volume, or ""."""
+    if not stacked or len(stacked) == len(numbered):
+        return ""
+    read = {f["path"] for f in stacked}
+    return ("%d of the %d images were not read: this series is not one evenly spaced stack (a gap, a second "
+            "pass or a change of angle), so only the largest even stack, %d images, was read. Not read: image "
+            "numbers %s. Anything in them is not in this answer."
+            % (len(numbered) - len(stacked), len(numbered), len(stacked),
+               _spans(f["number"] for f in numbered if f["path"] not in read)))
 
 
 def _run_ct(nifti, folder):
     """The scored reading, `segmenter.py scan`, in a child process: the CT code has modules named like
     the X-ray ones this process already imported, and torch stays out of the server. Returns what
     the reading printed and the structures it found."""
-    missing = [m for m in ("torch", "nibabel", "pandas", "psutil") if importlib.util.find_spec(m) is None]
-    if missing:
-        raise ValueError("Reading a CT needs %s in the Python that runs this server: pip install %s"
-                         % (", ".join(missing), " ".join(missing)))
+    _need("Reading a CT", "requirements-ct.txt")
     labels = os.path.join(folder, "labels.nii")
     run = subprocess.run([sys.executable, CT_SEGMENTER, "scan", nifti, "--out", labels,
                           "--version", str(CT_VERSION)],
+                         env=dict(os.environ, PYTHONIOENCODING="utf-8"),     # a path with an accent, on Windows
                          capture_output=True, text=True, encoding="utf-8", timeout=CT_SECONDS, cwd=ROOT,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if run.returncode != 0:
@@ -522,30 +628,41 @@ def _plain(name):
     return " ".join(side + [PLAIN.get(stem, stem.replace("_", " "))] + number)
 
 
-def _ct_outlines(ct_file, labels_file, stacked, numbered):
-    """Each image's outlines, from the labels the reading wrote, and where each structure is largest.
+def _ct_labels(ct_file, labels_file):
+    """The labels the reading wrote, turned back onto the scan it was given.
 
-    The reading turns the volume to the model's orientation and writes its labels that way; turned
-    back, slice k of them lies on image stacked[k], first axis along its columns, second along its
-    rows, as SimpleITK built the volume from the files."""
-    import nibabel as nib  # noqa: PLC0415  arkitect-allow: test-floor-loosened - a CT-only dependency, imported only when a CT is outlined
-    import numpy as np  # noqa: PLC0415  arkitect-allow: test-floor-loosened - imported when a CT is outlined, so `about` pays for nothing
-    from skimage import measure  # noqa: PLC0415  arkitect-allow: test-floor-loosened - a CT-only dependency, imported only when a CT is outlined
-    from core import findings as ff  # noqa: PLC0415  arkitect-allow: test-floor-loosened - as in write_findings
+    The reading turns the volume to the model's orientation and writes its labels that way."""
+    import nibabel as nib  # noqa: PLC0415  arkitect-allow: test-floor-loosened - a CT-only dependency, imported only when a CT is read
+    import numpy as np  # noqa: PLC0415  arkitect-allow: test-floor-loosened - imported when a CT is read, so `about` pays for nothing
     ct, lab = nib.load(ct_file), nib.load(labels_file)
     turn = nib.orientations.ornt_transform(nib.io_orientation(lab.affine), nib.io_orientation(ct.affine))
     labels = nib.orientations.apply_orientation(np.asanyarray(lab.dataobj), turn)
     if labels.shape != ct.shape[:3]:
         raise ValueError("The labels came back in another shape (%s) than the scan (%s)." % (labels.shape, ct.shape))
+    return labels.astype(np.uint8)
+
+
+def _ct_outlines(labels, stacked, numbered):
+    """Each image's outlines, and where each structure is largest.
+
+    Slice k of `labels` lies on image stacked[k], first axis along its columns, second along its rows,
+    as SimpleITK built the volume from the files. Each structure is traced inside its own box."""
+    import numpy as np  # noqa: PLC0415  arkitect-allow: test-floor-loosened - imported when a CT is outlined, so `about` pays for nothing
+    from scipy import ndimage  # noqa: PLC0415
+    from skimage import measure  # noqa: PLC0415  arkitect-allow: test-floor-loosened - a CT-only dependency, imported only when a CT is outlined
+    from core import findings as ff  # noqa: PLC0415  arkitect-allow: test-floor-loosened - as in write_findings
     index = {f["path"]: i for i, f in enumerate(numbered)}
     rows, biggest = [], {}
     for k, f in enumerate(stacked):
         image = labels[:, :, k].T                        # rows by columns, as the image is stored
         paths = []
-        for v in (int(v) for v in np.unique(image) if v):
-            mask = np.pad(image == v, 1)                 # a structure at the edge still closes
+        for v, box in enumerate(ndimage.find_objects(image), 1):
+            if box is None:
+                continue
+            mask = np.pad(image[box] == v, 1)            # a structure at the edge still closes
+            corner = (box[0].start, box[1].start)
             for c in measure.find_contours(mask.astype(np.uint8), 0.5):
-                c = measure.approximate_polygon(c, tolerance=0.6)
+                c = measure.approximate_polygon(c + corner, tolerance=0.6)    # in place first: it simplifies the same
                 paths.append([v - 1, ff.encode_path([(x - 0.5, y - 0.5) for y, x in c])])
             area = int(mask.sum())
             if area > biggest.get(v, (0, None))[0]:
@@ -567,13 +684,11 @@ def _ct_entry(ff, v, name, where, size, dice):
                                                                        format(size, ",.0f"), trust))
 
 
-def _ct_findings(args, numbered, stacked, folder, found, facts):
+def _ct_findings(args, numbered, stacked, names, labels, found, facts):
     """The reading as a findings file: every structure an entry that opens the image where it is
     largest, and every image's outlines, for rAidiology's viewer to draw over the person's own slices."""
     from core import findings as ff  # noqa: PLC0415  arkitect-allow: test-floor-loosened - as in write_findings
-    with open(os.path.join(folder, "labels.labels.json"), encoding="utf-8") as fh:
-        names = {int(k): v for k, v in json.load(fh)["labels"].items()}
-    rows, biggest = _ct_outlines(os.path.join(folder, "ct.nii"), os.path.join(folder, "labels.nii"), stacked, numbered)
+    rows, biggest = _ct_outlines(labels, stacked, numbered)
     per = facts["per_structure_test_dice"]
     size = {r["structure"]: r["millilitres"] for r in found}
     entries = [_ct_entry(ff, v, names[v], biggest[v], size.get(names[v], 0), per.get(names[v], [None])[0])
@@ -592,7 +707,7 @@ def _ct_findings(args, numbered, stacked, folder, found, facts):
                          "where each part of the body is, not whether it is healthy."},
         findings=entries,
         summary="%d structures outlined on %d images: where each organ, bone and large vessel is, not "
-                "whether anything is wrong with it." % (len(entries), len(rows)),
+                "whether anything is wrong with it. %s" % (len(entries), len(rows), _left_out(numbered, stacked)),
         tool="rAidiology MCP server %s" % VERSION,
         outlined=ff.outlines(structures=[_plain(names[v]) for v in sorted(names)],
                              about=[_about(names[v]) for v in sorted(names)],
@@ -602,29 +717,71 @@ def _ct_findings(args, numbered, stacked, folder, found, facts):
     return ff.write(doc, _destination(args.get("out"), args.get("path")))
 
 
+_CT_LAST = []       # the last series read, in memory only and never on disk: [what it was, what came of it]
+
+
+def _ct_series(args):
+    """One DICOM series read, kept in memory until another is, so that asking for the viewer file after a
+    reading does not read the scan again. It counts as the same only while no file on the disc has changed."""
+    folder, _ = _open_folder(args["path"])
+    what = (os.path.abspath(folder), args["series_id"], CT_VERSION, _disc_state(folder))
+    if _CT_LAST and _CT_LAST[0] == what:
+        return _CT_LAST[1]
+    _CT_LAST.clear()
+    work = _temp_folder()
+    try:
+        nifti, numbered, stacked = _ct_volume(args["path"], args["series_id"], work)
+        said, found = _run_ct(nifti, work)
+        names = labels = None
+        if stacked:
+            with open(os.path.join(work, "labels.labels.json"), encoding="utf-8") as f:
+                names = {int(k): v for k, v in json.load(f)["labels"].items()}
+            labels = _ct_labels(nifti, os.path.join(work, "labels.nii"))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)         # a copy of somebody's scan and its labels
+    read = {"said": said, "found": found, "numbered": numbered, "stacked": stacked, "names": names,
+            "labels": labels}
+    _CT_LAST[:] = [what, read]
+    return read
+
+
 def tool_read_ct(args):
+    _need("Reading a CT", "requirements-ct.txt")          # before any work, not a minute into it
+    if args.get("findings"):
+        _need("Drawing a CT's outlines", "requirements-ct-outlines.txt")
     with open(CT_FACTS, encoding="utf-8") as f:
         facts = json.load(f)
-    folder = tempfile.mkdtemp(prefix="raidiology-")
-    try:
-        if args.get("file"):
-            nifti, images = args["file"], None
-            if not nifti.lower().endswith((".nii", ".nii.gz")):
-                raise ValueError("file must be a NIfTI volume (.nii or .nii.gz); for a DICOM series "
-                                 "give path and series_id.")
-        else:
-            nifti, numbered, stacked = _ct_volume(args["path"], args["series_id"], folder)
-            images = len(numbered)
-        said, found = _run_ct(nifti, folder)
-        wrote = None
+    left_out, images_read, wrote = "", None, None
+    if args.get("file"):
+        nifti = args["file"]
+        if not nifti.lower().endswith((".nii", ".nii.gz")):
+            raise ValueError("file must be a NIfTI volume (.nii or .nii.gz); for a DICOM series "
+                             "give path and series_id.")
         if args.get("findings"):
-            if args.get("file") or not stacked:
+            raise ValueError("A findings file needs a DICOM series of one image a file (path and "
+                             "series_id): the viewer matches outlines to the images it is shown.")
+        work = _temp_folder()
+        try:
+            said, found = _run_ct(nifti, work)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        images = None
+    else:
+        read = _ct_series(args)
+        said, found, numbered, stacked = read["said"], read["found"], read["numbered"], read["stacked"]
+        images = len(numbered)
+        images_read = len(stacked) if stacked else images
+        left_out = _left_out(numbered, stacked)
+        if args.get("findings"):
+            if not stacked:
                 raise ValueError("A findings file needs a DICOM series of one image a file (path and "
                                  "series_id): the viewer matches outlines to the images it is shown.")
-            wrote = _ct_findings(args, numbered, stacked, folder, found, facts)
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)       # a copy of somebody's scan and its labels
+            wrote = _ct_findings(args, numbered, stacked, read["names"], read["labels"], found, facts)
     answer = _ct_answer(said, found, images, facts)
+    if images_read is not None:
+        answer["images_read"] = images_read
+    if left_out:
+        answer["left_out"] = left_out
     if wrote:
         answer["findings_file"] = {"wrote": wrote[0], "bytes": wrote[2], "tell_the_person": (
             "Their reading is saved at %s. They open rAidiology's %s in a browser, drop in the scan "
@@ -708,14 +865,14 @@ def _destination(out, source):
     choices = [out] if out else []
     if source:
         choices.append(os.path.dirname(os.path.abspath(source)))
-    choices.append(tempfile.mkdtemp(prefix="raidiology-"))
     for c in choices:
         if not c:
             continue
         folder = c if (os.path.isdir(c) or not os.path.splitext(c)[1]) else os.path.dirname(c)
         if _writable(folder or "."):
             return c
-    raise ValueError("Nowhere to write the file: pass `out` with a folder you can write to.")
+    # Made only when needed, and kept when the server stops: it holds the person's reading.
+    return tempfile.mkdtemp(prefix="raidiology-")
 
 
 def _summary(found, rows, cut, whole):
@@ -751,8 +908,10 @@ def tool_write_findings(args):
             raise ValueError("No images found for series %s under %s" % (args.get("series_id"), source))
     whole = len(paths) <= MAX_IMAGES
     paths = paths[:MAX_IMAGES]
+    unchecked = _radiographs_only(paths)
 
-    head = pydicom.dcmread(paths[0], stop_before_pixels=True, force=True)
+    # an ordinary picture has no header to quote
+    head = pydicom.Dataset() if unchecked else pydicom.dcmread(paths[0], stop_before_pixels=True, force=True)
     scan = {"modality": str(getattr(head, "Modality", "") or ""),
             "description": str(getattr(head, "SeriesDescription", "") or
                                getattr(head, "StudyDescription", "") or "untitled"),
@@ -773,6 +932,7 @@ def tool_write_findings(args):
         "wrote": where, "bytes": packed, "uncompressed_bytes": raw,
         "findings": len(found), "images_read": len(rows), "whole_series_read": whole,
         "summary": doc["summary"],
+        "note": unchecked,
         "tell_the_person": ("Their reading is saved at %s. They open rAidiology's %s in a browser, "
                             "drop in the scan folder and then this file, and see the images with "
                             "what was found marked on them. The file holds no name, patient number "
@@ -780,6 +940,139 @@ def tool_write_findings(args):
                             % (where, VIEWER or "“Open your own scan” page")),
         "not_a_medical_device": NOT_A_DEVICE,
     }
+
+
+def _model_unavailable(name, detail):
+    return {
+        "model": name,
+        "status": "not_available_yet",
+        "detail": detail,
+        "not_a_medical_device": NOT_A_DEVICE,
+    }
+
+
+def _find_model_onnx(family):
+    """The ONNX graph of the highest version of `family`, wherever core/weights.py finds it."""
+    from core import weights  # noqa: PLC0415
+    names = ("ensemble.onnx", "%s.onnx" % family, "model.onnx")
+
+    def graph(folder):
+        return next((os.path.join(folder, n) for n in names if os.path.isfile(os.path.join(folder, n))), None)
+
+    best = weights.newest(family, graph)
+    return graph(best) if best else None
+
+
+NOT_YET = "Not available yet: this server cannot read a scan with this model."
+
+
+def _run_local_onnx(family, args):
+    """Run a local ONNX graph for `family` on an array already prepared for it, or say it cannot be read yet."""
+    onnx_path = args.get("onnx_path") or _find_model_onnx(family)
+    if not onnx_path or not os.path.isfile(onnx_path):
+        return _model_unavailable(family, NOT_YET)
+    arr_path = args.get("input_npy")
+    if not arr_path or not os.path.isfile(arr_path):
+        return {
+            "model": family,
+            "status": "ready_local",
+            "onnx_path": onnx_path,
+            "detail": "Not available yet: a model file is here, but this tool cannot turn a scan into its input.",
+            "not_a_medical_device": NOT_A_DEVICE,
+        }
+    import numpy as np  # noqa: PLC0415
+    import onnxruntime as ort  # noqa: PLC0415
+    sess = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
+    arr = np.load(arr_path).astype(np.float32)
+    inp_name = sess.get_inputs()[0].name
+    outputs = sess.run(None, {inp_name: arr})
+    out_info = {o.name: {"shape": list(v.shape), "mean": float(np.mean(v)), "max": float(np.max(v))}
+                for o, v in zip(sess.get_outputs(), outputs)}
+    return {
+        "model": family,
+        "status": "ok",
+        "onnx_path": onnx_path,
+        "outputs": out_info,
+        "not_a_medical_device": NOT_A_DEVICE,
+    }
+
+
+def tool_read_chest_xray(args):
+    """Frontal chest X-ray multi-label reader (15 NIH labels + CAM uncertainty)."""
+    return _run_local_onnx("chest-xray", args)
+
+
+def tool_read_mammo(args):
+    """Mammography reader (CC+MLO / bilateral asymmetry)."""
+    return _run_local_onnx("mammography", args)
+
+
+def tool_read_spine_xray(args):
+    """Lumbar spine X-ray corner reader & geometric measurements."""
+    return _run_local_onnx("spine-xray-corners", args)
+
+
+def tool_read_spine_mri(args):
+    """Commercial-clean spine MRI reader (Outliner v2 + disc-grader v144-146 + 3D metrics)."""
+    outliner_ok = os.path.isdir(os.path.join(os.path.dirname(ROOT), "Models", "spine-outliner-v2"))
+    grader_ok = any(os.path.isdir(os.path.join(os.path.dirname(ROOT), "Models", f"disc-grader-v{v}")) for v in (144, 145, 146))
+    return {
+        "model": "spine-mri",
+        "status": "ready_local" if (outliner_ok and grader_ok) else "weights_missing",
+        "outliner_v2_present": outliner_ok,
+        "grader_v144_146_present": grader_ok,
+        "tss_free": True,
+        "note": "Run modalities/spine_mri/run_pipeline.py --outliner v2 for full 3D mesh + calibrated disc grading.",
+        "not_a_medical_device": NOT_A_DEVICE,
+    }
+
+
+def tool_read_lung_nodules(args):
+    """Chest CT lung nodule detection + 3D soft-NMS + malignancy + uncertainty."""
+    return _run_local_onnx("lung-nodules", args)
+
+
+def tool_build_3d_meshes(args):
+    """Generate viewer-ready 3D .glb meshes + anchors.json from a discrete label NIfTI."""
+    labels_path = args.get("labels_path")
+    out_dir = args.get("out_dir")
+    if not labels_path or not os.path.isfile(labels_path):
+        raise ValueError("labels_path must point to an existing NIfTI label volume.")
+    if not out_dir:
+        raise ValueError("out_dir is required.")
+    _need("Building 3D models", "requirements-3d.txt")
+    import nibabel as nib  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+    from core import meshes as core_meshes  # noqa: PLC0415
+
+    img = nib.as_closest_canonical(nib.load(labels_path))
+    lab = np.asarray(img.dataobj).astype(np.int32)
+    zooms = tuple(float(z) for z in img.header.get_zooms()[:3])
+    uniq = sorted(int(v) for v in np.unique(lab) if int(v) > 0)
+    id_to_name = args.get("id_to_name") or {u: f"structure_{u}" for u in uniq}
+    id_to_name = {int(k): str(v) for k, v in id_to_name.items()}
+    iso_mm = float(args.get("iso_mm", 1.5))
+    meta = core_meshes.build_from_label_volume(lab, zooms, img.affine, id_to_name, out_dir, iso_mm=iso_mm)
+    return {**meta, "out_dir": out_dir, "not_a_medical_device": NOT_A_DEVICE}
+
+
+def tool_compare_scans(args):
+    """Compare prior vs current nodules or spine metrics (zero-PII relative days_between)."""
+    from core import longitudinal as lon  # noqa: PLC0415
+
+    days_between = args.get("days_between")
+    out = {"days_between": days_between, "not_a_medical_device": NOT_A_DEVICE}
+    for what in ("nodules", "spine"):
+        if ("prior_" + what in args) != ("current_" + what in args):
+            raise ValueError("Nothing was compared: give both prior_%s and current_%s." % (what, what))
+    if "prior_nodules" not in args and "prior_spine" not in args:
+        raise ValueError("Nothing was compared: give both prior_nodules and current_nodules, or both "
+                         "prior_spine and current_spine.")
+    if "prior_nodules" in args:
+        out["nodules"] = lon.compare_nodules(args["prior_nodules"], args["current_nodules"], days_between=days_between)
+    if "prior_spine" in args:
+        out["spine"] = lon.compare_spine(args["prior_spine"], args["current_spine"])
+    return out
 
 
 TOOLS = [
@@ -833,6 +1126,30 @@ TOOLS = [
          "body_part_profile": {"type": "string", "enum": ["grazpedwri", "fracatlas"]},
          "out": {"type": "string", "description": "Where to save it. A folder, or a file name. "
                                                   "Defaults to beside the scan."}}}},
+    {"name": "read_chest_xray", "fn": tool_read_chest_xray,
+     "description": "Not available yet: cannot read a chest X-ray from a scan.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "series_id": {"type": "string"}, "file": {"type": "string"}}}},
+    {"name": "read_mammo", "fn": tool_read_mammo,
+     "description": "Not available yet: cannot read a mammogram from a scan.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "series_id": {"type": "string"}, "file": {"type": "string"}}}},
+    {"name": "read_spine_xray", "fn": tool_read_spine_xray,
+     "description": "Not available yet: cannot read a spine X-ray from a scan.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "series_id": {"type": "string"}, "file": {"type": "string"}}}},
+    {"name": "read_spine_mri", "fn": tool_read_spine_mri,
+     "description": "Not available yet for reading a scan: only checks whether the spine MRI models are installed.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "series_id": {"type": "string"}}}},
+    {"name": "read_lung_nodules", "fn": tool_read_lung_nodules,
+     "description": "Not available yet: cannot find lung nodules in a scan.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "series_id": {"type": "string"}, "file": {"type": "string"}}}},
+    {"name": "build_3d_meshes", "fn": tool_build_3d_meshes,
+     "description": "Export viewer-ready 3D .glb meshes + anchors.json from a discrete NIfTI label volume.",
+     "inputSchema": {"type": "object", "required": ["labels_path", "out_dir"], "properties": {
+         "labels_path": {"type": "string"}, "out_dir": {"type": "string"}, "iso_mm": {"type": "number"}}}},
+    {"name": "compare_scans", "fn": tool_compare_scans,
+     "description": "Longitudinal prior-vs-current comparison for nodules (VDT) and spine metrics (zero-PII relative days).",
+     "inputSchema": {"type": "object", "properties": {
+         "days_between": {"type": "number"}, "prior_nodules": {"type": "array"},
+         "current_nodules": {"type": "array"}, "prior_spine": {"type": "object"}, "current_spine": {"type": "object"}}}},
 ]
 BY_NAME = {t["name"]: t for t in TOOLS}
 
@@ -869,17 +1186,19 @@ def serve(stdin=None, stdout=None):
             continue
         try:
             msg = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(msg, dict):             # valid JSON, but not a message
             continue
         if "id" not in msg:                       # a notification: act, answer nothing
             try:
                 handle(msg)
-            except Exception:  # noqa: BLE001
+            except (Exception, SystemExit):  # noqa: BLE001
                 pass
             continue
         try:
             out = {"jsonrpc": "2.0", "id": msg["id"], "result": handle(msg)}
-        except Exception as e:  # noqa: BLE001  an error goes back as an answer, never as a crash
+        except (Exception, SystemExit) as e:  # noqa: BLE001  an error goes back as an answer, never as a crash
             out = {"jsonrpc": "2.0", "id": msg["id"],
                    "error": {"code": -32000, "message": "%s: %s" % (type(e).__name__, e),
                              "data": traceback.format_exc(limit=3)}}
@@ -899,7 +1218,7 @@ def selftest(path=None):
     made = None
     if not path:
         import demo_scan  # noqa: PLC0415
-        made = tempfile.mkdtemp(prefix="raidiology-demo-")
+        made = _temp_folder()
         demo_scan.write(made)
         path = made
     asks = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
@@ -917,6 +1236,13 @@ def selftest(path=None):
              "params": {"name": "write_findings",
                         "arguments": {"path": path, "series_id": demo_scan.SERIES_UID,
                                       "out": os.path.join(made, "demo")}}},
+            {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+             "params": {"name": "read_spine_mri", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+             "params": {"name": "compare_scans",
+                        "arguments": {"days_between": 180,
+                                      "prior_nodules": [{"xyz_mm": [10, 10, 10], "diameter_mm": 6.0}],
+                                      "current_nodules": [{"xyz_mm": [10.5, 10, 10], "diameter_mm": 7.56}]}}},
         ]
     out = io.StringIO()
     serve(io.StringIO("\n".join(json.dumps(a) for a in asks) + "\n"), out)
@@ -961,4 +1287,8 @@ if __name__ == "__main__":
     a = ap.parse_args()
     if a.selftest is not None:
         sys.exit(selftest(a.selftest or None))
+    # MCP is UTF-8. Windows would otherwise read a folder name with an accent in the local code page,
+    # and a byte that is not UTF-8 must not end the server.
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8")
     serve()

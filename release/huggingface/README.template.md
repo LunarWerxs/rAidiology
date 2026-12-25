@@ -37,10 +37,10 @@ extra_gated_fields:
       - Personal
       - Other
   I have read the rAidiology Software License in the LICENSE file of this repository: checkbox
-  I will use this model for personal or qualified non-profit non-commercial purposes only: checkbox
+  I have an active paid subscription from LunarWerx, or I am asking about one: checkbox
   I understand this model is not a medical device and I will not use it for diagnosis or treatment: checkbox
   I will not use this model or its outputs to try to identify any person: checkbox
-  I understand that commercial use needs a separate licence from LunarWerx: checkbox
+  I understand that every use of this model needs an active paid subscription from LunarWerx: checkbox
 extra_gated_button_content: "I agree and ask for access"
 ---
 

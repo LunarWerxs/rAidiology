@@ -19,12 +19,13 @@ async function boot() {
   const stacks = await loadStacks(sample);
 
   renderHeader(report, sample);
-  setupDisclaimer(`${NOT_A_DEVICE} ${report?.disclaimer || DEFAULT_DISCLAIMER}`);
+  setupDisclaimer(`${NOT_A_DEVICE} ${report?.disclaimer || DEFAULT_DISCLAIMER}`, () => scene?.resize());
 
   const panelEl = $('#panel');
   const getInset = () => {
-    const footer = $('#disclaimer').offsetHeight || 0;
-    if (desktop.matches) return { right: panelEl.offsetWidth + 16, bottom: 0, top: 0 };
+    const footer = document.documentElement.dataset.disclaimer === 'hidden' ? 0 : ($('#disclaimer').offsetHeight || 0);
+    const panelHidden = document.documentElement.dataset.panel === 'hidden';
+    if (desktop.matches) return { right: panelHidden ? 0 : panelEl.offsetWidth, bottom: footer + 54, top: 58 };
     const dock = $('.dock');
     const top = dock && !dock.hidden ? dock.getBoundingClientRect().bottom + 6 : 0;
     return { right: 0, bottom: panelEl.offsetHeight + footer, top };
@@ -60,7 +61,7 @@ async function boot() {
     },
   });
   const sheet = createSheet(panelEl);
-  wirePanelSize(panelEl, sheet);
+  wirePanelSize(panelEl, sheet, () => scene?.resize());
 
   if (scene) {
     scene.onFindingClick = (id) => panel.openFinding(id);
@@ -74,7 +75,11 @@ async function boot() {
     } catch {
       // The body and ghost spine are already on screen; a failed region load only loses the extras.
     }
-    scene.setModel('skeleton').then((ok) => { if (!ok) markModel('glass'); });   // the skeleton is the default model
+    const initSex = report?.patient?.sex === 'F' ? 'female' : 'male';
+    wireSexSwitch(scene, initSex);
+    wirePeel(scene);
+    await scene.setSex(initSex);
+    scene.setModel('shell').then((ok) => { if (!ok) markModel('glass'); });   // clean clinical shell is the default model
     scene.intro();
   }
   $('#loader').classList.add('is-done');
@@ -247,8 +252,10 @@ function createSheet(panelEl) {
 
 // The panel's width button. Desktop: normal -> wide -> full -> normal (remembered, Escape leaves full).
 // Phone: the same button flips the sheet between full and half.
-function wirePanelSize(panelEl, sheet) {
+function wirePanelSize(panelEl, sheet, onResize) {
   const btn = $('#panel-size');
+  const hideBtn = $('#panel-hide');
+  const showBtn = $('#panel-show');
   const KEY = 'raidiology.panelSize';
   const SIZES = ['normal', 'wide', 'full'];
   const NEXT = {
@@ -257,34 +264,52 @@ function wirePanelSize(panelEl, sheet) {
     full: 'Return the results panel to normal size',
   };
   let size = 'normal';
+  let lastOpenSize = 'normal';
   try { size = localStorage.getItem(KEY); } catch { /* private mode: no memory */ }
-  if (!SIZES.includes(size)) size = 'normal';
+  if (![...SIZES, 'hidden'].includes(size)) size = 'normal';
+  if (size !== 'hidden') lastOpenSize = size;
 
   function show() {
     let label;
     if (desktop.matches) {
       document.documentElement.dataset.panel = size;
-      btn.dataset.size = size;
-      label = NEXT[size];
+      const hidden = size === 'hidden';
+      if (showBtn) {
+        showBtn.hidden = !hidden;
+        showBtn.setAttribute('aria-expanded', String(!hidden));
+      }
+      if (!hidden) {
+        btn.dataset.size = size;
+        label = NEXT[size] || NEXT.normal;
+      } else {
+        label = 'Show the results panel';
+      }
     } else {
       delete document.documentElement.dataset.panel;
+      if (showBtn) showBtn.hidden = true;
       const full = sheet.snap === 'full';
       btn.dataset.size = full ? 'full' : 'normal';
       label = full ? 'Shrink the results panel to half height' : 'Expand the results panel to full height';
     }
     btn.setAttribute('aria-label', label);
     btn.title = label;
+    onResize?.();
   }
   function setSize(next) {
+    if (next !== 'hidden') lastOpenSize = next;
     size = next;
     try { localStorage.setItem(KEY, size); } catch { /* ignore */ }
     show();
   }
   btn.addEventListener('click', () => {
-    if (desktop.matches) setSize(SIZES[(SIZES.indexOf(size) + 1) % SIZES.length]);
-    else if (sheet.snap === 'full') sheet.half();
+    if (desktop.matches) {
+      const idx = SIZES.indexOf(size);
+      setSize(SIZES[(idx + 1) % SIZES.length]);
+    } else if (sheet.snap === 'full') sheet.half();
     else sheet.full();
   });
+  hideBtn?.addEventListener('click', () => setSize('hidden'));
+  showBtn?.addEventListener('click', () => setSize(lastOpenSize || 'normal'));
   listen(document, 'keydown', (e) => {
     if (e.key === 'Escape' && desktop.matches && size === 'full' && $('#model-menu').hidden) setSize('normal');
   });
@@ -325,15 +350,21 @@ function wireKey(report, incidentalColor) {
   };
 }
 
-function setupDisclaimer(text) {
+function setupDisclaimer(text, onDismiss) {
   const box = $('#disclaimer');
   const btn = $('#disclaimer-btn');
+  const closeBtn = $('#disclaimer-close');
   $('#disclaimer-text').textContent = text;
   btn.title = text;
   btn.addEventListener('click', () => {
     const open = !box.classList.contains('is-open');
     box.classList.toggle('is-open', open);
     btn.setAttribute('aria-expanded', String(open));
+  });
+  closeBtn?.addEventListener('click', () => {
+    document.documentElement.dataset.disclaimer = 'hidden';
+    onDismiss?.();
+    window.dispatchEvent(new Event('resize'));
   });
 }
 
@@ -428,4 +459,35 @@ function wireDock(scene) {
     });
   }
   return markModel;
+}
+
+function wireSexSwitch(scene, initSex = 'male') {
+  const btns = [...document.querySelectorAll('#sex-switch [data-sex]')];
+  const mark = (sex) => {
+    for (const b of btns) b.setAttribute('aria-pressed', String(b.dataset.sex === sex));
+  };
+  mark(initSex);
+  for (const b of btns) {
+    b.addEventListener('click', () => {
+      const sex = b.dataset.sex;
+      mark(sex);
+      scene.setSex(sex);
+    });
+  }
+}
+
+function wirePeel(scene) {
+  const btn = $('#peel-btn');
+  if (!btn) return;
+  let on = false;
+  const toggle = () => {
+    on = !on;
+    btn.setAttribute('aria-pressed', String(on));
+    scene.setPeel(on);
+  };
+  btn.addEventListener('click', toggle);
+  listen(document, 'keydown', (e) => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+    if (e.key === 'g' || e.key === 'G') toggle();
+  });
 }

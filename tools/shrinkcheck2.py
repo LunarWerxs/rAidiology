@@ -13,12 +13,12 @@ Usage: python tools/shrinkcheck2.py <scratch folder> [files per set, default 25]
 import os, random, shutil, sys, time, collections
 import numpy as np, pydicom, SimpleITK as sitk
 from pydicom.pixels import apply_modality_lut
-sys.path.insert(0, '.')
-from core import store
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from core import paths, store
 
 SP = sys.argv[1]
 PER = int(sys.argv[2]) if len(sys.argv) > 2 else 25
-PUB = os.environ.get('RAIDIOLOGY_PUBLIC', 'D:/NEWProjects/active/rAidiology/Datasets/public')
+PUB = os.environ.get('RAIDIOLOGY_PUBLIC', os.path.join(paths.DATASETS, 'public'))
 SETS = ['cmmd', 'cbis-ddsm', 'lumbar-axial-stenosis-firat', 'pancreas-ct', 'mediastinal-lymph-node-seg',
         'prostate-3t', 'cptac-ccrcc-tumor-annotations', 'adrenal-acc-ki67-seg', 'pediatric-ct-seg']
 LS = {'1.2.840.10008.1.2.4.80', '1.2.840.10008.1.2.4.81'}

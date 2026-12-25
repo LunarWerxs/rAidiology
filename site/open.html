@@ -23,6 +23,7 @@
   <link rel="stylesheet" href="css/brand.css">
   <link rel="stylesheet" href="css/open.css">
   <link rel="stylesheet" href="css/pages.css">
+  <script type="importmap">{"imports":{"three":"./js/vendor/three/three.module.min.js","three/addons/":"./js/vendor/three/addons/"}}</script>
   <script defer src="js/nav.js"></script>
   <script type="module" src="js/open/viewer.js"></script>
   <script type="module" src="js/open/sample.js"></script>
@@ -76,13 +77,13 @@
       </div>
       <div class="wrap intake-body">
         <div class="intake-main">
-          <div class="drop" id="drop" tabindex="0" role="button" aria-describedby="drop-help">
+          <div class="drop" id="drop">
             <svg viewBox="0 0 24 24" aria-hidden="true" class="drop-icon"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
             <strong>Drop your scan folder or ZIP here</strong>
             <span id="drop-help">Nothing is sent anywhere. Or pick it with a button below.</span>
             <div class="pickers">
-              <button class="btn" type="button" id="pick-folder">Choose the disc or a folder</button>
-              <button class="btn quiet" type="button" id="pick-zip">Choose a ZIP file</button>
+              <button class="btn" type="button" id="pick-folder" aria-describedby="drop-help">Choose the disc or a folder</button>
+              <button class="btn quiet" type="button" id="pick-zip" aria-describedby="drop-help">Choose a ZIP file</button>
             </div>
           </div>
           <p class="fine browser-asks">Your browser will ask first.
@@ -140,7 +141,7 @@
           Add that outline file here to see the organs and bones named on your CT. It shows anatomy only, never whether anything is wrong.</p>
         <p class="fine">The file holds no name, patient number or date of birth, and it never leaves
           this tab.</p>
-        <div class="drop small" id="reading-drop" tabindex="0" role="button">
+        <div class="drop small" id="reading-drop">
           <strong>Drop the file here</strong>
           <span>or <button class="btn quiet small" type="button" id="pick-reading">Choose the file</button></span>
         </div>
@@ -158,12 +159,14 @@
       <div class="pic-pin">
       <div class="stage" id="stage">
         <canvas id="canvas" aria-label="A slice from the set you chose. Swipe up or down to step through the slices, or sideways to change the brightness."></canvas>
+        <canvas id="canvas-3d" class="stage-3d" hidden aria-label="3D anatomy view. Drag to rotate, scroll to zoom."></canvas>
         <div class="hud" id="hud" aria-live="off"></div>
         <span class="edge edge-top" id="edge-top" hidden></span>
         <span class="edge edge-bottom" id="edge-bottom" hidden></span>
         <span class="edge edge-left" id="edge-left" hidden></span>
         <span class="edge edge-right" id="edge-right" hidden></span>
         <div class="scalebar" id="scalebar" hidden><span id="scalebar-label">1 cm</span></div>
+        <div class="stage-status" id="no-picture" hidden role="status">This picture can't be shown</div>
         <div class="stage-status" id="stage-status" hidden role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Adding the outlines…</div>
       </div>
       <div class="stage-caption" id="stage-caption" hidden><div class="name-tip" id="name-tip" hidden role="status"></div><p class="caption-empty"><span class="on-touch">Tap an outline to see its name here.</span><span class="on-mouse">Point at an outline to see its name here.</span><span class="when-off">The outlines are switched off.</span></p></div>
@@ -177,6 +180,15 @@
       </div>
       </div>
       <div class="stage-tools">
+        <div class="mpr-tools" id="mpr-tools" hidden role="group" aria-label="View plane">
+          <button class="btn quiet small" type="button" id="plane-axial" aria-pressed="true">Axial</button>
+          <button class="btn quiet small" type="button" id="plane-sagittal" aria-pressed="false">Sagittal</button>
+          <button class="btn quiet small" type="button" id="plane-coronal" aria-pressed="false">Coronal</button>
+          <button class="btn quiet small" type="button" id="plane-3d" aria-pressed="false">3D</button>
+          <button class="btn quiet small" type="button" id="pick-mesh" hidden>Load 3D mesh (.glb)</button>
+          <input type="file" id="mesh-file" accept=".glb" multiple hidden>
+        </div>
+        <p class="pic-note" id="pic-note" hidden role="status"></p>
         <p class="hint-chip hint-side" id="hint-chip-side" hidden><span class="on-touch">Swipe up or down</span><span class="on-mouse">Drag or use the arrow keys</span> to step. <span class="on-touch">Pinch</span><span class="on-mouse">Scroll</span> to zoom.</p>
       </div>
       <div class="viewer-foot">

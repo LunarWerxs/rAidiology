@@ -234,9 +234,12 @@ export function createPanel(root, { report, stacks, incidentalColor = '#5cc2f2',
     if (f.what_to_do) out.push(infoBlock('What to do', ICON.todo, f.what_to_do));
     if (f.confidence) {
       const n = { high: 3, medium: 2, low: 1 }[f.confidence];
+      const u = f.uncertainty;
+      const ci = u && u.ci95 ? ` · 95% range ${Math.round(u.ci95[0] * 100)}–${Math.round(u.ci95[1] * 100)}%` : '';
+      const abs = u && u.abstain ? ' · uncertain (ask a doctor)' : '';
       out.push(el('div', { class: 'confidence' },
         el('span', { class: 'conf-bars', 'aria-hidden': 'true' }, [1, 2, 3].map((i) => el('i', { class: i <= n ? 'on' : '' }))),
-        `How sure the reading is: ${f.confidence[0].toUpperCase()}${f.confidence.slice(1)}`));
+        `How sure the reading is: ${f.confidence[0].toUpperCase()}${f.confidence.slice(1)}${ci}${abs}`));
     }
     if (f.technical || f.technical_title) out.push(techDetails('In medical terms', f.technical_title, f.technical));
     if (f.views.length) out.push(el('div', { class: 'scan-grid' }, f.views.map((v) => stackFigure(stacks, v, s.color))));
@@ -284,9 +287,12 @@ export function createPanel(root, { report, stacks, incidentalColor = '#5cc2f2',
     if (parts.length) rows.push(['Measured by AI', parts.join(' · ')]);
     const modelRow = (label, sp, devChip) => {
       const flags = sp.flags.map((f) => (FLAG[f] || f) + (sp.items[f] != null ? ` (${Math.round(sp.items[f] * 100)}%)` : ''));
+      const u = sp.uncertainty;
+      const ci = u && u.ci95 ? `, 95% range ${Math.round(u.ci95[0] * 100)}–${Math.round(u.ci95[1] * 100)}%` : '';
       rows.push([label, [
-        `Disc drying grade ${sp.pfirrmann} of 5 (${Math.round(sp.pfirrmann_confidence * 100)}% sure)`,
+        `Disc drying grade ${sp.pfirrmann} of 5 (${Math.round(sp.pfirrmann_confidence * 100)}% sure${ci})`,
         flags.length ? ` · also flags: ${flags.join(', ')}` : '',
+        u && u.abstain ? el('span', { class: 'level-chip not-blind', title: 'High model disagreement; treat cautiously' }, 'uncertain') : null,
         devChip ? el('span', { class: 'level-chip not-blind', title: 'Not yet tested on scans it never saw; shown for comparison only' }, 'in development') : null,
         sp.not_blind ? el('span', { class: 'level-chip not-blind', title: 'This scan already feeds a mistake-log rule, so this re-run is not a blind reading.' }, 'not blind') : null,
       ]]);

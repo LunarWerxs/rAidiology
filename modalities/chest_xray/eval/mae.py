@@ -69,6 +69,7 @@ ENC = {"dim": 384, "depth": 12, "heads": 6}
 DEC = {"dim": 256, "depth": 2, "heads": 8}
 PRE_PX = 256
 FT_PX = 224
+FT_PX_CHOICES = (224, 384, 512)
 MAE_LR_PER_256 = 1.5e-4
 FT_LR_PER_256 = 5e-4
 FT_WD = 0.05
@@ -83,7 +84,7 @@ CARD_SPARE_GB = 6             # --pool-on-card needs this much free card memory 
 COMPILE_MODE = "max-autotune-no-cudagraphs"
 MAMMO_PX = (omama.PH, omama.PW)   # the mammogram pool's picture, 512 x 320: 32 x 20 patches
 VIT_SIZES = {"s16": ENC, "b16": {"dim": 768, "depth": 12, "heads": 12}}   # --set vit= (idea 156); s16 is ENC
-SETTINGS = ("vit", "compile", "fused_adam")   # the keys --set may name
+SETTINGS = ("vit", "compile", "fused_adam", "ft_px")   # the keys --set may name
 BENCH_WARM, BENCH_STEPS, BENCH_PAIRS = 10, 30, 3   # bench: untimed steps (the compile among them), timed steps a window, windows
 
 

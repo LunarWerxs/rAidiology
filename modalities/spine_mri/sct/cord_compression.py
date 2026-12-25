@@ -26,7 +26,7 @@ from scipy import ndimage
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from labels import NAMES, outline_path  # noqa: E402
+from labels import NAMES, outline_path, read_run  # noqa: E402
 import healthy_norms as hn  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(HERE))))  # the repository root
@@ -130,7 +130,8 @@ def main():
     sag = [s for s in series if s["region"] == "C" and s["plane"] == "sagittal" and s["sequence"] == "T2"]
     outline_p = outline_path(a.work, max(sag, key=lambda s: s["count"])["name"])
     out_json = os.path.join(a.work, "sct_compression.check.json" if a.check else "sct_compression.json")
-    res = {"tool": "rAidiology healthy_norms.py: cord area and diameters perpendicular to the centreline, SCT's normalised "
+    res = {"run": read_run(a.work).get("run"),    # make_report.py takes this file only into its own run's report
+           "tool": "rAidiology healthy_norms.py: cord area and diameters perpendicular to the centreline, SCT's normalised "
                    "MSCC formula; cord segmentation by Spinal Cord Toolbox 7.3 sct_deepseg spinalcord",
            "reference": "rAidiology's healthy-cord reference (sct/healthy_norms.json): 203 healthy adults of Spine Generic "
                         "data-multi-subject (CC BY 4.0), measured from its cord masks and hand-placed disc points",

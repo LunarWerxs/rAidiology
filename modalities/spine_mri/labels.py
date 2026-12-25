@@ -1,5 +1,6 @@
 """TotalSpineSeg step-2 label ids -> names, and where a patient's label file lives (outline_path).
 outliner.py (v2, the default) writes these same ids, so readers do not care which outliner ran."""
+import json
 import os
 
 NAMES = {1: "cord", 2: "canal", 50: "sacrum"}
@@ -31,6 +32,18 @@ def kind(name):
 
 def level_of(name):
     return name[5:].replace("_", "-") if name.startswith("disc_") else name
+
+
+RUN_FILE = "run.json"     # run_pipeline.py's record of the latest run in a work folder
+
+
+def read_run(work):
+    """That record, or {} when the folder has none."""
+    p = os.path.join(work, RUN_FILE)
+    if not os.path.exists(p):
+        return {}
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
 
 
 OUTLINE_DIR = "outline"   # run_pipeline.py writes every sagittal T2's labels here, whichever outliner ran

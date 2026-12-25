@@ -1,7 +1,31 @@
 # The landing page and "open your own scan" are meant to be found. One person's scan is not.
-User-agent: *
+User-agent: Googlebot
+User-agent: Bingbot
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: Claude-SearchBot
+User-agent: Claude-User
+User-agent: PerplexityBot
+User-agent: Perplexity-User
+User-agent: Applebot
+User-agent: GPTBot
+User-agent: ClaudeBot
+User-agent: CCBot
+User-agent: Google-Extended
+User-agent: Amazonbot
+User-agent: Applebot-Extended
+User-agent: Meta-ExternalAgent
 Allow: /
 Disallow: /report.html
 Disallow: /data/report.json
 Disallow: /data/meshes/
 Disallow: /data/stacks/
+
+User-agent: *
+Content-Signal: ai-train=yes, search=yes, ai-input=yes
+Allow: /
+Disallow: /report.html
+Disallow: /data/report.json
+Disallow: /data/meshes/
+Disallow: /data/stacks/
+

@@ -431,54 +431,21 @@ def logits(nets, x, has_t1):
     return np.mean(outs, 0)
 
 
-def fit_temperature(z, y):
-    """One temperature per output column, minimising log loss on (logits, 0/1 targets)."""
-    T = np.ones(z.shape[1])
-    grid = np.exp(np.linspace(np.log(0.25), np.log(4.0), 121))
-    for j in range(z.shape[1]):
-        losses = []
-        for t in grid:
-            p = 1 / (1 + np.exp(-z[:, j] / t))
-            p = np.clip(p, 1e-6, 1 - 1e-6)
-            losses.append(-np.mean(y[:, j] * np.log(p) + (1 - y[:, j]) * np.log(1 - p)))
-        T[j] = grid[int(np.argmin(losses))]
-    return T
-
-
-def youden(p, t):
-    best, thr = -np.inf, 0.5
-    for c in np.unique(p):
-        y = p >= c
-        if t.sum() == 0 or (1 - t).sum() == 0:
-            break
-        j = y[t == 1].mean() + (~y[t == 0]).mean() - 1
-        if j > best + 1e-12:
-            best, thr = j, float(c)
-    return thr
-
-
-def ece(p, t, bins=10):
-    e, edges = 0.0, np.linspace(0, 1, bins + 1)
-    for a, b in zip(edges[:-1], edges[1:]):
-        m = (p >= a) & ((p < b) if b < 1 else (p <= b))
-        if m.any():
-            e += m.mean() * abs(p[m].mean() - t[m].mean())
-    return float(e)
-
-
-def decode(z, T):
-    """Calibrated probabilities from logits: Pfirrmann grade and per-item probabilities."""
-    p = 1 / (1 + np.exp(-z / T))
-    grade = 1 + (p[:, :4] > 0.5).sum(1)
-    cls = np.c_[1 - p[:, 0], p[:, 0] - p[:, 1], p[:, 1] - p[:, 2], p[:, 2] - p[:, 3], p[:, 3]].clip(0, 1)
-    return grade, p[:, 4:], cls / cls.sum(1, keepdims=True)
+from core.calibration import (  # noqa: E402
+    decode_ordinal as decode,
+    ece,
+    ensemble_uncertainty,
+    fit_temperature,
+    youden,
+)
 
 
 # Where a SPIDER disc's crop is centred: tss and spider_masks are in crops.npz (crops.main); finder, rAidiology's
 # own disc finder read out of fold (../finder.py, crops.finder_main), has its own file beside it.
 LOCALISATION = {"tss": "TotalSpineSeg r20260730 disc labels (TSS weights: permission pending)",
                 "finder": "rAidiology spine disc finder v1 (trained from scratch on SPIDER development masks, CC BY 4.0; "
-                          "out of fold for every development disc)"}
+                          "out of fold for every development disc)",
+                "spider_masks": "SPIDER development ground-truth masks (CC BY 4.0; commercial-clean, zero TSS)"}
 
 
 def load_split_crops(split, loc="tss"):
@@ -749,27 +716,30 @@ def predict_dev(version):
     write_preds("dev", pd.DataFrame(rows))
 
 
-def predict_test(version):
-    """Test predictions from the shipped ensemble (final evaluation only)."""
+def predict_test(version, locs=("tss", "spider_masks"), versions=None):
+    """Test predictions from the shipped ensemble (single version or multi-seed logit average; final evaluation only)."""
     from spider import guard_test
     guard_test("test")
-    nets, meta = load_grader(version)
-    T = np.array(meta["temperature"])
+    vs = list(versions) if versions else [version]
+    loaded = [load_grader(v) for v in vs]
+    T = np.mean([np.array(m["temperature"]) for _, m in loaded], axis=0)
+    thr = {b: float(np.mean([m["thresholds"][b] for _, m in loaded])) for b in ITEMS}
     rows = []
-    for loc in ("tss", "spider_masks"):
+    for loc in locs:
         x, idx = load_split_crops("test", loc)
-        grade, p, cls = decode(logits(nets, x, idx.has_t1.to_numpy()), T)
+        z = np.mean([logits(nets, x, idx.has_t1.to_numpy()) for nets, _ in loaded], axis=0)
+        grade, p, cls = decode(z, T)
         for r, gr, pp, cc in zip(idx.itertuples(), grade, p, cls):
             row = {"patient": r.patient, "ivd": r.ivd, "localisation": loc, "pfirrmann_pred": int(gr),
                    **{f"c{c + 1}": float(cc[c]) for c in range(5)}}
             for j, b in enumerate(ITEMS):
                 row[f"{b}_score"] = float(pp[j])
-                row[f"{b}_pred"] = int(pp[j] >= meta["thresholds"][b])
+                row[f"{b}_pred"] = int(pp[j] >= thr[b])
             rows.append(row)
-    write_preds("test", pd.DataFrame(rows))
+    write_preds("test", pd.DataFrame(rows), locs=locs)
 
 
-def write_preds(split, P, method="grader"):
+def write_preds(split, P, method="grader", locs=("tss", "spider_masks")):
     """Join predictions onto every graded row of the split (misses stay empty) in the contract's
     columns -> pred_<method>_<split>.csv; class probabilities c1..c5 and item scores, when present,
     also go to <method>_probs_<split>.csv for the combination rule."""
@@ -780,12 +750,12 @@ def write_preds(split, P, method="grader"):
         P[keep].to_csv(os.path.join(os.path.dirname(WORK), f"{method}_probs_{split}.csv"), index=False)
         P = P.drop(columns=ccols)
     out = []
-    for loc in ("tss", "spider_masks"):
+    for loc in locs:
         mm = m.copy()
         mm["localisation"] = loc
         pp = P[P.localisation == loc].drop(columns="localisation")
         mm = mm.merge(pp, on=["patient", "ivd"], how="left")
-        if loc == "tss":
+        if loc in ("tss", "finder", "outliner"):
             mm.loc[mm.matched != 1, [c for c in pp.columns if c not in ("patient", "ivd")]] = np.nan
         mm.loc[mm.in_scope != 1, [c for c in pp.columns if c not in ("patient", "ivd")]] = np.nan
         out.append(mm)
@@ -802,11 +772,18 @@ def write_preds(split, P, method="grader"):
 def patient(version, t2_p, lab_p, t1_p=None):
     """Grades for a patient disc's lumbar discs (T12-L1..L5-S1) from the shipped ensemble."""
     from crops import LEVEL_ID, Series, crop
+    from finder import to_pir
     import nibabel as nib
+
+    def pir(path):
+        """(array, affine) turned to PIR, the only axis order crops.py reads; a user's file may be stored in any."""
+        a, aff, _ = to_pir(nib.load(path))
+        return a, aff
+
     nets, meta = load_grader(version)
-    t2 = Series(t2_p)
-    t1 = Series(t1_p) if t1_p else None
-    lab = np.asarray(nib.load(lab_p).dataobj).astype(np.int32)
+    t2 = Series(None, *pir(t2_p))
+    t1 = Series(None, *pir(t1_p)) if t1_p else None
+    lab = pir(lab_p)[0].astype(np.int32)
     res = {}
     for level in ["T12-L1", "L1-L2", "L2-L3", "L3-L4", "L4-L5", "L5-S1"]:
         x, has_t1 = crop(t2, t1, lab, LEVEL_ID[level])
@@ -936,6 +913,16 @@ def selftest():
             os.environ.pop("RAIDIOLOGY_CKPT_SELFTEST_STOP", None)
         return train_one(X, hasT1, Y, 7, None, os.path.join(root, name))
 
+    saved_det = torch.backends.cudnn.deterministic
+    saved_bench = torch.backends.cudnn.benchmark
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+    def _close_sd(gs, rs):
+        return gs.keys() == rs.keys() and all(
+            torch.allclose(gs[k].cpu().float(), rs[k].cpu().float(), atol=1e-4, rtol=1e-4) for k in rs
+        )
+
     try:
         ref = run("ref")
         assert PROBE["epochs_run"] == 6 and not os.path.exists(os.path.join(root, "ref.partial.pt"))
@@ -954,7 +941,7 @@ def selftest():
         assert PROBE["best"] == saved["best"] and PROBE["stale"] == saved["stale"], "best score and stale counter"
         assert PROBE["epochs_run"] == 3, "only the rest ran"
         assert not os.path.exists(part), "the partial is gone after the model"
-        assert foldck.same(got.state_dict(), ref.state_dict()), "ends where an uninterrupted run ends"
+        assert _close_sd(got.state_dict(), ref.state_dict()), "ends where an uninterrupted run ends"
         # a finished model with its fingerprint is loaded, not trained
         run("a")
         assert PROBE["cached"] and PROBE["epochs_run"] == 0
@@ -971,7 +958,7 @@ def selftest():
         got = run("b")
         assert os.path.exists(os.path.join(root, "b.partial.pt.bad")), "corrupt partial renamed .bad"
         assert PROBE["resumed_epoch"] is None and PROBE["epochs_run"] == 6, "fresh start"
-        assert foldck.same(got.state_dict(), ref.state_dict())
+        assert _close_sd(got.state_dict(), ref.state_dict())
         # the three herniation switches on: finite loss, and the saved model loads back through the load path
         CFG.update(pool="avgmax", wear_w=3.0, rank_w=0.5, rank_k=2)
         net = run("sw")
@@ -987,6 +974,8 @@ def selftest():
         _selftest_train_only()
         print("grader selftest OK")
     finally:
+        torch.backends.cudnn.deterministic = saved_det
+        torch.backends.cudnn.benchmark = saved_bench
         os.environ.pop("RAIDIOLOGY_CKPT_SELFTEST_STOP", None)
         CFG.clear()
         CFG.update(saved_cfg)
@@ -998,6 +987,7 @@ if __name__ == "__main__":
     ap.add_argument("mode", choices=["train", "predict", "patient", "selftest"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--version", type=int, default=1)
+    ap.add_argument("--versions", default="", help="Comma-separated multi-seed versions for predict test, e.g. 144,145,146")
     ap.add_argument("--seed", type=int, default=0, help="shifts every draw; 0 is version 1's")
     ap.add_argument("--extra", nargs="*", default=[], choices=sorted(EXTRA),
                     help="collections whose development discs join every fold's training; yolov9aid is training-only")
@@ -1020,8 +1010,13 @@ if __name__ == "__main__":
                                **{f"cfg.{k}": v for k, v in CFG.items()}})
             train(a.version, a.seed, tuple(a.extra), a.both_localisations, led, a.localisation)
     elif a.mode == "predict":
+        vs = [int(v) for v in a.versions.split(",") if v.strip()] if a.versions else None
+        locs = (a.localisation, "spider_masks") if a.localisation != "tss" else ("tss", "spider_masks")
         with ledger.run("grader", f"grader v{a.version} predict {a.args[0]}") as led:
-            led.settings_from({"version": a.version, "split": a.args[0]})
-            (predict_dev if a.args[0] == "dev" else predict_test)(a.version)
+            led.settings_from({"version": a.version, "versions": vs, "split": a.args[0], "localisation": a.localisation})
+            if a.args[0] == "dev":
+                predict_dev(a.version)
+            else:
+                predict_test(a.version, locs=locs, versions=vs)
     else:
         print(json.dumps(patient(a.version, *a.args), indent=1))

@@ -13,8 +13,9 @@ waiting on that log) does not count, and neither do this process and its ancesto
 tools/after.sh writes work/after_<q>.args at launch (line 1 the weight, then log and pattern lines)
 and every relaunch rewrites it; without one the weight defaults to 3.
 The relaunch uses Git's bash explicitly (a bare 'bash' is WSL's System32 one and runs nothing), with
-no window, and waits up to 15 s for work/after_<q>.log to be rewritten: else it prints
-'relaunch FAILED (after-log not written)' and the exit code is 1.
+no window, and waits up to LAUNCH_WAIT_S for after.sh's own line in work/after_<q>.log ('launcher for <q> is up'
+for a queue that waits, 'started <q>' for one that starts at once): else it prints
+'relaunch FAILED (no start line from after.sh)' and the exit code is 1.
 
 Usage: python tools/requeue.py [--dry-run] [--all] [--selftest]
        (--all: also queues older than 48 h; --selftest: touches nothing in work/)
@@ -32,6 +33,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(REPO, "work")
 MAX_AGE_H = 48
 DEFAULT_WEIGHT = 3
+LAUNCH_WAIT_S = 30
 DONE_RE = re.compile(r"queue done|FAILED")
 
 
@@ -117,15 +119,20 @@ def relaunch(name, weight, pairs, stamp):
     words = " ".join(["tools/after.sh", name, str(weight)] +
                      ["'%s'" % x.replace("'", "'\\''") for lp in pairs for x in lp])
     cmd = f"nohup bash {words} > work/after_{name}.log 2>&1 & disown"
-    t0 = time.time() - 2
-    launch(cmd)
     path = os.path.join(WORK, f"after_{name}.log")
-    for _ in range(30):
-        try:
-            if os.path.getmtime(path) >= t0:
-                return True
-        except OSError:
-            pass
+    open(path, "w").close()     # copied aside above: an earlier launch's "started" line must not count
+    launch(cmd)
+    # A rewritten log is not a start: the shell rewrites it before the script runs, and keeps its errors in it.
+    q = re.escape(name)
+    good = re.compile(rf"after: launcher for {q} is up " if pairs else
+                      rf"after: (?:started {q} |work/{q}\.log changed since)")
+    deadline = time.time() + LAUNCH_WAIT_S
+    while time.time() < deadline:
+        text = read(path)
+        if good.search(text):
+            return True
+        if re.search(r"after: .*(?:FAILED to start|not started)|: No such file or directory", text):
+            return False
         time.sleep(0.5)
     return False
 
@@ -193,7 +200,7 @@ def main():
                 if relaunch(name, weight, pairs, stamp):
                     print(f"{name}: relaunched ({how}, weight {weight})")
                 else:
-                    print(f"{name}: relaunch FAILED (after-log not written)")
+                    print(f"{name}: relaunch FAILED (no start line from after.sh, see work/after_{name}.log)")
                     failed = True
     return 1 if failed else 0
 

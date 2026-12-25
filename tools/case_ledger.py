@@ -285,9 +285,9 @@ class Store:
                                  cases.error.tolist()))
 
 
-def stream(root, store, only=None):
+def stream(root, store, only=None, skipped=None):
     """Reads every whitelisted file under root into the store, one file at a time. A file that will not read is
-    reported and its run dropped; the build goes on. Returns the set names filled."""
+    reported, its run dropped and its path added to `skipped`; the reading goes on. Returns the set names filled."""
     filled = set()
     for rel, path in walk(root):
         if os.path.basename(rel).startswith("candidates"):
@@ -301,6 +301,8 @@ def stream(root, store, only=None):
                 found = reader(path)
             except Exception as err:        # one bad file loses its run, not the build
                 print("skipped %s: %s" % (rel, err), file=sys.stderr)
+                if skipped is not None:
+                    skipped.append(rel)
                 break
             # a reader gives one set's cases, or {subset: cases} for one ranking per dataset or finding
             parts = found if isinstance(found, dict) else {"": found}
@@ -401,7 +403,9 @@ def write_matrix(path, df, stats, names, runs):
 def build(root, out, db=DB, matrices=CASES, keep_sqlite=False):
     """Stages every case of every file under root in db, built aside (so a reader never sees half a table). For each
     set, in turn, it writes <set>.jsonl and the set's matrices; then it writes summary.json over all of them, drops the
-    files of a set no longer built, and deletes the staging database unless keep_sqlite. Returns {set: summary}."""
+    files of a set no longer built, and deletes the staging database unless keep_sqlite. Returns {set: summary}.
+    With an input skipped, no set filled, or a set that has records and no input at all (work/ is not in git, so a
+    fresh copy has none), it exits with an error and writes and deletes nothing."""
     os.makedirs(os.path.dirname(os.path.abspath(db)), exist_ok=True)
     tmp = db + ".tmp"
     for leftover in (tmp, tmp + "-journal"):
@@ -411,7 +415,18 @@ def build(root, out, db=DB, matrices=CASES, keep_sqlite=False):
     con.execute("PRAGMA journal_mode = OFF")    # a failed build is thrown away whole, so no journal is needed
     con.execute("PRAGMA synchronous = OFF")
     con.executescript(SCHEMA)
-    filled = stream(root, Store(con))
+    skipped = []
+    filled = stream(root, Store(con), skipped=skipped)
+    built = {s.split(".")[0] for s in filled}
+    recorded = {n.split(".")[0] for n in (os.listdir(out) if os.path.isdir(out) else []) if n.endswith(".jsonl")}
+    absent = sorted(recorded & {name for name, _, _ in ADAPTERS} - built)
+    why = ("could not read %s" % ", ".join(skipped) if skipped else
+           "nothing to build under %s" % root if not filled else
+           "no input under %s for %s, which has records" % (root, ", ".join(absent)) if absent else None)
+    if why:
+        con.close()
+        os.remove(tmp)
+        raise SystemExit("case ledger not rebuilt, its records are left as they were: " + why)
     con.executescript(INDEXES)
     con.commit()
     os.makedirs(out, exist_ok=True)

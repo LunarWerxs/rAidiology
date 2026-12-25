@@ -7,6 +7,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 HF = ROOT / "release" / "huggingface"
 PUBLISH = HF / "publish.py"
@@ -96,6 +98,40 @@ def test_push_gets_the_cards_gate(tmp_path, monkeypatch):
         assert calls[-1][1:] == (f"LunarWerx/rAidiology-{card}", card, False, gate), calls[-1]
 
 
+def test_push_refuses_a_public_repository(tmp_path, monkeypatch):
+    """A public repository is refused before anything is sent, gated or not; a private one is uploaded to."""
+    mod = load(PUBLISH, "publish")
+    sent = []
+
+    class Api:
+        def __init__(self, private):
+            self.private = private
+
+        def whoami(self):
+            return {"name": "stub"}
+
+        def create_repo(self, **_):
+            pass
+
+        def repo_info(self, **_):
+            return types.SimpleNamespace(private=self.private, gated="manual")
+
+        def upload_folder(self, **_):
+            sent.append(self.private)
+
+        def update_repo_settings(self, **_):
+            pass
+
+    monkeypatch.setattr(mod, "check_metadata", lambda folder: None)
+    for private in (False, True):
+        monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(HfApi=lambda p=private: Api(p)))
+        try:
+            mod.push(str(tmp_path), "LunarWerx/rAidiology-x", "x", False, "manual")
+        except SystemExit as exc:
+            assert not private and exc.code == 1
+    assert sent == [True]
+
+
 def test_gate_field_names_pass_hugging_faces_key_rule():
     """Hugging Face refuses a metadata key holding '.' or '$' (it refused 'License 1.0.0' in a field name)."""
     lines = (HF / "README.template.md").read_text(encoding="utf-8").splitlines()
@@ -140,6 +176,7 @@ def test_paid_list_fails_closed(tmp_path, monkeypatch):
         raise AssertionError("a licence without Schedule A must stop the build")
 
 
+@pytest.mark.skipif(not EXPORT.exists(), reason="the export script is not in the public copy")
 def test_export_holds_every_weight_file():
     media = load(EXPORT, "public_export").MEDIA
     for name in ("fold0.pt", "m.pth", "m.onnx", "m.safetensors", "openvino.bin", "M.ONNX"):

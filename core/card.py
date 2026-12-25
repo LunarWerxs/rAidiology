@@ -112,6 +112,26 @@ def _alive(pid):
     return True
 
 
+def _start_of(pid):
+    """When process `pid` started, as the ledger reads it (ledger._born)."""
+    try:
+        from core import ledger
+    except ImportError:     # run as `python core/card.py`: the repository root is not on the path yet
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from core import ledger
+    return ledger._born(pid)
+
+
+def _same_process(pid, born):
+    """Alive, and still the process that wrote `born`: Windows hands a dead process's pid to the next one that
+    asks, and that kept a killed job's share taken. A file with no start time (older) goes by the pid alone."""
+    if not _alive(pid):
+        return False
+    if born is None or born == -1:      # -1: ledger.UNKNOWN_BIRTH, the start could not be read
+        return True
+    return _start_of(pid) in (born, -1)
+
+
 class _Lock:
     """An exclusive lock file; a lock older than LOCK_STALE_S is stale and removed."""
 
@@ -142,10 +162,10 @@ class _Lock:
 def _lease_alive(held):
     """A lease is live while its process, or the child a `hold` wrapper started for it, is alive.
     2026-10-04: so a killed wrapper does not free the share of a child that is still running."""
-    if _alive(int(held["pid"])):
+    if _same_process(int(held["pid"]), held.get("born")):
         return True
     try:
-        return _alive(int(held.get("child") or 0))
+        return _same_process(int(held.get("child") or 0), held.get("child_born"))
     except (ValueError, TypeError):
         return False
 
@@ -206,7 +226,7 @@ def _waiters(directory, skip_pid=None):
             pid = int(t["pid"])
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        if not _alive(pid) or _holds_lease(directory, pid):
+        if not _same_process(pid, t.get("born")) or _holds_lease(directory, pid):
             try:
                 os.remove(path)
             except OSError:
@@ -279,13 +299,13 @@ def _acquire(gb, name, budget_gb, free_gb, directory, poll_s, timeout_s, pid, sa
             fits = used + gb <= budget_gb + 1e-9
             if gb <= room + 1e-9 and (ready == len(older) or short):
                 with open(path, "w") as fh:
-                    json.dump({"pid": pid, "gb": gb, "name": name, "started": time.time(),
+                    json.dump({"pid": pid, "born": _start_of(pid), "gb": gb, "name": name, "started": time.time(),
                                "short_min": short_min}, fh)
                 release(ticket)
                 break
             if not os.path.exists(ticket):
                 with open(ticket, "w") as fh:
-                    json.dump({"pid": pid, "gb": gb, "name": name, "since": start}, fh)
+                    json.dump({"pid": pid, "born": _start_of(pid), "gb": gb, "name": name, "since": start}, fh)
         if not fits:
             wait("budget", "card lease: %s wants %g GB%s and waits for %s (budget %g GB)" % (
                 name, gb, as_short, ", ".join("%s %g GB" % h for h in held) or "nothing", budget_gb))
@@ -324,12 +344,20 @@ def release(path):
         pass
 
 
+def smi_card():
+    """["-i", N] for nvidia-smi: the first card CUDA_VISIBLE_DEVICES gives this process (a GPU fleet bank box gives
+    each task its own, with CUDA_DEVICE_ORDER=PCI_BUS_ID so the numbers agree), or [] when it names none or a UUID.
+    It read the first line, card 0, whatever card the process ran on: on an 8-card box every task saw card 0."""
+    first = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").split(",")[0].strip()
+    return ["-i", first] if first.isdigit() else []
+
+
 def _smi(field):
-    """One number (MiB, first card) from nvidia-smi, read without torch; None on any failure."""
+    """One number (MiB, this process's card: smi_card) from nvidia-smi, read without torch; None on any failure."""
     import subprocess
     try:
         out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=%s" % field, "--format=csv,noheader,nounits"],
+            ["nvidia-smi", *smi_card(), "--query-gpu=%s" % field, "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=20,
             creationflags=0x08000000 if os.name == "nt" else 0)     # CREATE_NO_WINDOW
         if out.returncode != 0:
@@ -477,7 +505,7 @@ def hold(gb, name, command, short_min=None, poll_s=30, timeout_s=None):
                 with _Lock(os.path.dirname(path)):
                     with open(path) as fh:
                         held = json.load(fh)
-                    held["child"] = child.pid
+                    held["child"], held["child_born"] = child.pid, _start_of(child.pid)
                     with open(path, "w") as fh:
                         json.dump(held, fh)
             except (OSError, ValueError):
@@ -591,6 +619,27 @@ def selftest():
         assert not os.path.exists(dp), "dead lease not deleted"
         release(p2)
         assert not os.path.exists(lock), "lock left after (b)"
+        # a pid Windows has handed on to another program: the start time says the lease's job is gone
+        if os.name == "nt":
+            born = _start_of(parent)
+            assert born and born > 0, born
+            for held, live in ((born, True), (born + 1, False), (None, True)):
+                pp = os.path.join(d, "%d.json" % parent)
+                rec = {"pid": parent, "gb": 8, "name": "old", "started": 0}
+                if held is not None:
+                    rec["born"] = held
+                json.dump(rec, open(pp, "w"))
+                assert bool(_live_leases(d, skip_pid=me)) is live, (held, born)
+                assert os.path.exists(pp) is live, "lease %r" % held
+                release(pp)
+            json.dump({"pid": dead, "child": parent, "child_born": born + 1, "gb": 8, "name": "old"}, open(dp, "w"))
+            assert "old" not in [n for n, _ in _live_leases(d)], "a reused child pid kept the lease"
+            tk = os.path.join(d, "%d.wait" % parent)
+            json.dump({"pid": parent, "born": born + 1, "gb": 8, "name": "old", "since": 0}, open(tk, "w"))
+            assert _waiters(d) == [] and not os.path.exists(tk), "a reused pid kept its ticket"
+            p2 = _acquire(1, "born", 10, None, d, 0.2, 1, parent, say)
+            assert json.load(open(p2))["born"] == born, "start time not recorded"
+            release(p2)
         # (c) a live lease of 3 (the parent's) plus ours of 6 leaves no room for another 6
         pp = os.path.join(d, "%d.json" % parent)
         json.dump({"pid": parent, "gb": 3, "name": "parent", "started": 0}, open(pp, "w"))

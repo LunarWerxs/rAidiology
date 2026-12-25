@@ -277,6 +277,7 @@ async function ok(res, what) {
   if (res.ok) return res;
   const e = new Error(`${what}: HTTP ${res.status}`);
   e.status = res.status;
+  e.step = what;
   e.noRetry = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
   throw e;
 }

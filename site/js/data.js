@@ -258,6 +258,7 @@ export function sanitizeReport(raw) {
       technical_title: str(f.technical_title),
       severity: SEVERITY[f.severity] ? f.severity : 'incidental',
       confidence: oneOf(f.confidence, ['high', 'medium', 'low'], ''),
+      uncertainty: sanitizeUncertainty(f.uncertainty),
       plain: str(f.plain),
       technical: str(f.technical),
       why_it_matters: str(f.why_it_matters),
@@ -287,6 +288,21 @@ export function sanitizeReport(raw) {
   };
 }
 
+function sanitizeUncertainty(u) {
+  if (!u || typeof u !== 'object') return null;
+  const ci = Array.isArray(u.ci95) && u.ci95.length === 2 ? [Number(u.ci95[0]), Number(u.ci95[1])] : null;
+  const out = {};
+  if (ci && ci.every(Number.isFinite)) out.ci95 = ci;
+  for (const k of ['mean', 'std', 'entropy', 'bald']) {
+    if (u[k] != null && Number.isFinite(Number(u[k]))) out[k] = Number(u[k]);
+  }
+  const tier = oneOf(u.tier, ['high', 'medium', 'low'], '');
+  if (tier) out.tier = tier;
+  if (typeof u.abstain === 'boolean') out.abstain = u.abstain;
+  if (u.method) out.method = str(u.method);
+  return Object.keys(out).length ? out : null;
+}
+
 /** The shipped specialist model's grade for one level; null unless it has a usable Pfirrmann grade. */
 function sanitizeSpecialist(x) {
   const g = Math.round(Number(x?.pfirrmann));
@@ -297,7 +313,18 @@ function sanitizeSpecialist(x) {
     const p = Number(v);
     if (v != null && p >= 0 && p <= 1) items[k] = p;
   }
-  return { pfirrmann: g, pfirrmann_confidence: c, flags: arr(x.flags).map(str).filter(Boolean), items, not_blind: x.not_blind === true };
+  const probs = Array.isArray(x?.pfirrmann_probs) && x.pfirrmann_probs.length === 5
+    ? x.pfirrmann_probs.map(Number).filter(Number.isFinite)
+    : null;
+  return {
+    pfirrmann: g,
+    pfirrmann_confidence: c,
+    pfirrmann_probs: probs && probs.length === 5 ? probs : null,
+    uncertainty: sanitizeUncertainty(x?.uncertainty),
+    flags: arr(x.flags).map(str).filter(Boolean),
+    items,
+    not_blind: x.not_blind === true,
+  };
 }
 
 /** Only the one headline line (plus where it came from) is kept; null without text. */

@@ -516,6 +516,14 @@ export function mountHero3D(stage, opts = {}) {
       return;
     }
     figure.add(skeleton.group);
+    // Swap the procedural mannequin shell for the clean CC BY 4.0 real male body as soon as it loads.
+    bodyMod.loadBodyShell('male', spine, { material: body.material }).then((real) => {
+      if (dead) return;
+      body.group.visible = false;
+      shell.visible = false;
+      real.group.traverse((o) => { if (o.isMesh) o.renderOrder = 10; });
+      figure.add(real.group);
+    }).catch(() => { /* keep procedural fallback */ });
     for (const p of skeleton.parts) {
       boneScan(p.solid);
       glassScan(p.xray, 0.12);

@@ -7,7 +7,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
-import { buildBody, buildFloor } from './body.js';
+import { buildBody, buildFloor, loadBodyShell, loadOrgans } from './body.js';
 import { buildSpine, loadRegion, slotForRegion, materialFor } from './spine.js';
 import { loadSkeleton } from './skeleton.js';
 import { sev, normLevel, levelList, levelStatusMap, el, reportFlaggedDiscs } from './data.js';
@@ -34,9 +34,9 @@ function backgroundTexture() {
   cv.height = 512;
   const c = cv.getContext('2d');
   const g = c.createLinearGradient(0, 0, 0, 512);
-  g.addColorStop(0, '#181715');
-  g.addColorStop(0.55, '#121110');
-  g.addColorStop(1, '#0d0d0c');
+  g.addColorStop(0, '#101014');
+  g.addColorStop(0.55, '#0b0b0e');
+  g.addColorStop(1, '#09090b');
   c.fillStyle = g;
   c.fillRect(0, 0, 16, 512);
   const tex = new THREE.CanvasTexture(cv);
@@ -177,12 +177,12 @@ export function createScene({ canvas, labelLayer, tooltip, getInset }) {
   function fitDistance() {
     // A page loaded in a hidden tab has no size yet; measure now, and never fly into the model.
     if (!view.w || !view.h) resize();
-    if (!view.w || !view.h) return 5200;
+    if (!view.w || !view.h) return 5400;
     const tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
     const FH = view.H;
     const vh = Math.max(120, view.h - view.oy - view.ot);
     const vw = Math.max(120, view.w - view.ox);
-    return Math.max((1950 * FH) / (2 * tanH * vh), (900 * FH) / (2 * tanH * vw));
+    return Math.max((2180 * FH) / (2 * tanH * vh), (960 * FH) / (2 * tanH * vw));
   }
 
   let flight = null;
@@ -342,22 +342,73 @@ export function createScene({ canvas, labelLayer, tooltip, getInset }) {
   }
 
   let labelsOn = true;
-  let bodyTarget = 0;
-  let model = 'skeleton';
+  let bodyTarget = 0.55;
+  let model = 'shell';
+  let activeSex = 'male';
+  let peelOn = false;
   let ghostPref = true;
+  const shells = new Map();
+  const shellPromises = new Map();
+  const skeletons = new Map();
+  const skeletonPromises = new Map();
+  const organsMap = new Map();
+  const organsPromises = new Map();
   let skeleton = null;
-  let skeletonLoading = null;
-  function ensureSkeleton() {
-    if (skeleton) return Promise.resolve(skeleton);
+  let realBody = null;
+  let activeOrgans = null;
+  let bodyOpacityCur = 0;
+
+  function shownLevels() {
     const shown = [];
     for (const st of regionState.values()) if (st.ok) shown.push(...st.meshByLevel.keys());
-    skeletonLoading ||= loadSkeleton(spine, shown).then((s) => {
-      skeleton = s;
-      scene.add(s.group);
-      s.updateBoxes();
-      return s;
-    }).catch((e) => { skeletonLoading = null; throw e; });
-    return skeletonLoading;
+    return shown;
+  }
+
+  function ensureShell(sex = activeSex) {
+    if (shells.has(sex)) return Promise.resolve(shells.get(sex));
+    if (!shellPromises.has(sex)) {
+      shellPromises.set(sex, loadBodyShell(sex, spine).then((s) => {
+        s.group.visible = false;
+        scene.add(s.group);
+        shells.set(sex, s);
+        return s;
+      }).catch((e) => { shellPromises.delete(sex); throw e; }));
+    }
+    return shellPromises.get(sex);
+  }
+
+  function ensureSkeleton(sex = activeSex) {
+    if (skeletons.has(sex)) return Promise.resolve(skeletons.get(sex));
+    if (!skeletonPromises.has(sex)) {
+      skeletonPromises.set(sex, loadSkeleton(spine, shownLevels(), { sex }).then((s) => {
+        s.group.visible = false;
+        scene.add(s.group);
+        s.updateBoxes();
+        skeletons.set(sex, s);
+        return s;
+      }).catch((e) => { skeletonPromises.delete(sex); throw e; }));
+    }
+    return skeletonPromises.get(sex);
+  }
+
+  function ensureOrgans(sex = activeSex) {
+    if (organsMap.has(sex)) return Promise.resolve(organsMap.get(sex));
+    if (!organsPromises.has(sex)) {
+      organsPromises.set(sex, loadOrgans(sex, spine).then((o) => {
+        o.group.visible = false;
+        scene.add(o.group);
+        organsMap.set(sex, o);
+        return o;
+      }).catch((e) => { organsPromises.delete(sex); throw e; }));
+    }
+    return organsPromises.get(sex);
+  }
+
+  function hideAllBodies() {
+    body.group.visible = false;
+    for (const s of shells.values()) s.group.visible = false;
+    for (const sk of skeletons.values()) sk.group.visible = false;
+    for (const o of organsMap.values()) o.group.visible = false;
   }
   const tmp = new THREE.Vector3();
   const toCam = new THREE.Vector3();
@@ -375,11 +426,15 @@ export function createScene({ canvas, labelLayer, tooltip, getInset }) {
     for (const p of skeleton.parts) {
       if (!p.occluder) continue;
       let goal = 1;
-      if (near && (p.box.containsPoint(camera.position)
+      if (peelOn) goal = 0.08;
+      else if (near && (p.box.containsPoint(camera.position)
         || (sightRay.intersectBox(p.box, tmp) && tmp.distanceTo(camera.position) < dist))) goal = FADED;
       if (p.fade === goal) continue;
       const next = p.fade + (goal - p.fade) * 0.15;
       skeleton.setFade(p, Math.abs(goal - next) < 0.005 ? goal : next);
+    }
+    if (activeOrgans && activeOrgans.group.visible) {
+      activeOrgans.setFade(peelOn ? 0.18 : 1);
     }
   }
 
@@ -393,9 +448,16 @@ export function createScene({ canvas, labelLayer, tooltip, getInset }) {
     fadeOccluders(dist);
     // The glass body surrounds the spine, so it always sits in the line of sight: thin it out close up.
     const near = THREE.MathUtils.smoothstep(dist, 500, FADE_DISTANCE);
-    const u = body.material.uniforms.uOpacity;
-    u.value += (bodyTarget * (0.3 + 0.7 * near) - u.value) * 0.14;
-    body.group.visible = u.value > 0.01;
+    const goalOp = bodyTarget * (peelOn ? 0.25 : (0.3 + 0.7 * near));
+    bodyOpacityCur += (goalOp - bodyOpacityCur) * 0.14;
+    if (realBody) {
+      realBody.material.uniforms.uOpacity.value = bodyOpacityCur;
+      realBody.group.visible = bodyOpacityCur > 0.01;
+      body.group.visible = false;
+    } else {
+      body.material.uniforms.uOpacity.value = bodyOpacityCur;
+      body.group.visible = bodyOpacityCur > 0.01;
+    }
 
     const still = prefersReducedMotion();
     // Sprite scale (sizeAttenuation off) is in view units: this gives MARKER_SIZE of the view height.
@@ -563,25 +625,59 @@ export function createScene({ canvas, labelLayer, tooltip, getInset }) {
       if (model === 'glass' || model === 'spine') spine.setGhost(v);
     },
 
-    /** 'glass' | 'skeleton' | 'xray' | 'spine'. The skeleton downloads the first time it is needed. */
+    /** 'shell' | 'skeleton' | 'organs' | 'xray' | 'spine' (alias 'glass' -> 'shell'). */
     async setModel(m) {
-      model = m;
-      const wantSkeleton = m === 'skeleton' || m === 'xray';
-      bodyTarget = m === 'glass' ? 1 : m === 'xray' ? 0.4 : 0;
-      spine.setGhost(m === 'glass' || m === 'spine' ? ghostPref : false);
-      if (skeleton) skeleton.group.visible = wantSkeleton;
-      if (!wantSkeleton) return true;
-      let s = null;
-      try { s = await ensureSkeleton(); } catch { s = null; }
-      if (!s) {
-        if (model === m) api.setModel('glass');
-        return false;
+      const modeName = m === 'glass' ? 'shell' : m;
+      model = modeName;
+      const wantShell = modeName === 'shell' || modeName === 'organs' || modeName === 'xray';
+      const wantSkeleton = modeName === 'shell' || modeName === 'skeleton' || modeName === 'organs' || modeName === 'xray';
+      const wantOrgans = modeName === 'organs';
+      bodyTarget = modeName === 'shell' ? 0.58 : modeName === 'organs' ? 0.42 : modeName === 'xray' ? 0.38 : 0;
+      spine.setGhost(modeName === 'spine' ? ghostPref : (wantSkeleton ? ghostPref : false));
+
+      hideAllBodies();
+
+      const tasks = [];
+      if (wantShell) tasks.push(ensureShell(activeSex).catch(() => null));
+      if (wantSkeleton) tasks.push(ensureSkeleton(activeSex).catch(() => null));
+      if (wantOrgans) tasks.push(ensureOrgans(activeSex).catch(() => null));
+      await Promise.all(tasks);
+
+      if (model !== modeName) return true;
+      realBody = shells.get(activeSex) || null;
+      skeleton = skeletons.get(activeSex) || null;
+      activeOrgans = organsMap.get(activeSex) || null;
+
+      if (realBody && wantShell) realBody.group.visible = true;
+      else if (wantShell) body.group.visible = true;
+
+      if (skeleton && wantSkeleton) {
+        skeleton.setStyle(modeName === 'xray' ? 'xray' : 'solid');
+        skeleton.group.visible = true;
       }
-      if (model === m) {
-        s.setStyle(m === 'xray' ? 'xray' : 'solid');
-        s.group.visible = true;
+      if (activeOrgans && wantOrgans) {
+        activeOrgans.group.visible = true;
       }
-      return true;
+      return !wantSkeleton || !!skeleton;
+    },
+    async setSex(sex) {
+      const s = sex === 'female' ? 'female' : 'male';
+      if (activeSex === s && (shells.has(s) || skeletons.has(s))) return true;
+      activeSex = s;
+      return api.setModel(model);
+    },
+    setPeel(v) {
+      peelOn = !!v;
+    },
+    getState() {
+      return {
+        model,
+        sex: activeSex,
+        peel: peelOn,
+        hasRealBody: !!realBody,
+        hasSkeleton: !!skeleton,
+        hasOrgans: !!(activeOrgans && activeOrgans.group.visible),
+      };
     },
     setLabels(v) { labelsOn = v; },
     /** Dolly the camera in (factor > 1) or out (< 1) from the current target. */
@@ -656,5 +752,6 @@ export function createScene({ canvas, labelLayer, tooltip, getInset }) {
 
   resize();
   renderer.setAnimationLoop(frame);
+  window.__raidiologyScene = api;
   return api;
 }

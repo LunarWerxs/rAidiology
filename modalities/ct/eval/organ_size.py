@@ -374,6 +374,28 @@ def _within(adj, start, steps):
     return seen
 
 
+def measure_all_organs(label_vol, zooms, id_to_name, fold_vols=None):
+    """Per-organ millilitres and 3-axis extent (mm), with optional inter-fold uncertainty bands."""
+    from scipy import ndimage  # noqa: PLC0415
+
+    vox_ml = float(zooms[0]) * float(zooms[1]) * float(zooms[2]) / 1000.0
+    out = {}
+    for cls_id, sl in enumerate(ndimage.find_objects(label_vol.astype(np.int32)), start=1):
+        if sl is None or cls_id not in id_to_name:
+            continue
+        vox = int((label_vol[sl] == cls_id).sum())
+        if vox == 0:
+            continue
+        ext = [round(float((s.stop - s.start) * z), 1) for s, z in zip(sl, zooms)]
+        rec = {"millilitres": round(float(vox * vox_ml), 2), "extent_mm": ext}
+        if fold_vols:
+            fvals = [float((fv == cls_id).sum() * vox_ml) for fv in fold_vols]
+            rec["ml_std"] = round(float(np.std(fvals)), 2)
+            rec["ml_ci95"] = [round(float(np.quantile(fvals, 0.025)), 2), round(float(np.quantile(fvals, 0.975)), 2)]
+        out[id_to_name[cls_id]] = rec
+    return out
+
+
 # ---------------------------------------------------------------- answer keys
 
 def read_sheet(path):

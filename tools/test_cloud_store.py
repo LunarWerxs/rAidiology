@@ -519,10 +519,56 @@ def test_localize(tmp):
     print("21 ok: a write that fails mid-set raises, and leaves nothing staged")
 
 
+def test_repeat(tmp):
+    """A repeat push never calls a stale bucket complete (audit H-11)."""
+    fake = bucket(tmp)
+    src = os.path.join(tmp, "set")
+    write(src, ["a/1", "b/1", "c/1"])
+
+    def held(rel):
+        rows = [json.loads(x) for x in gzip.decompress(fake.o["t/s/index.jsonl.gz"][0]).decode().splitlines()]
+        r = next(r for r in rows if r["p"] == rel)
+        return fake.o["t/s/shard-%05d.tar" % r["s"]][0][r["o"]:r["o"] + r["n"]]
+
+    def local(rel):
+        with open(os.path.join(src, *rel.split("/")), "rb") as f:
+            return f.read()
+
+    def push(**k):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ok = cs.push(src, "s", "t", SMALL_SHARD, 2, **k)
+        return ok, out.getvalue()
+    assert push()[0] is True
+    sends = dict(fake.sends)
+    ok, log = push()
+    assert ok and "already complete" in log and fake.sends == sends, log
+
+    write(src, ["d/1"], age=0)
+    assert push()[0] is True and held("d/1") == local("d/1"), "a file added after the push is not in the bucket"
+    print("r1 ok: a file added to a pushed folder goes up on the next push")
+
+    write(src, ["b/1"], age=0)                     # same size, other content
+    assert push()[0] is True and held("b/1") == local("b/1"), "a rewritten file is stale in the bucket"
+    print("r2 ok: a file rewritten at the same size goes up on the next push")
+
+    write(src, ["a/1"])                            # other content, an old time: only --force reads it
+    ok, log = push(force=True)
+    assert ok and held("a/1") == local("a/1"), "--force left the old content in the bucket: " + log
+    print("r3 ok: --force compares content")
+
+    os.remove(os.path.join(src, "c", "1"))
+    write(src, ["e/1"], age=0)
+    before = dict(fake.o)
+    ok, log = push()
+    assert ok is False and "NOT complete" in log and "--force" in log and fake.o == before, log
+    print("r4 ok: a folder that lost files is not pushed over the bucket's set without --force")
+
+
 def main():
     if os.name != "nt":            # set locks are msvcrt's and localize removes NTFS junctions: as the tool, Windows only
         sys.exit("cloud_store and these tests run on Windows only")
-    for test in (test_unreadable, test_resend, test_localize):
+    for test in (test_unreadable, test_resend, test_localize, test_repeat):
         tmp = tempfile.mkdtemp(prefix="cloud_store_test-")
         try:
             test(tmp)

@@ -9,11 +9,14 @@ lists the region meshes, and colours each disc mesh by its level status.
 A view may be {"stack": id, "at": "posterior" | "centroid" | ..., "mark": "circle", "r": 0.05,
 "arrow": true, "caption": "..."}: the finding's anchor (or the named anchor point) is projected onto
 the nearest slice of that stack using the DICOM geometry sidecar, giving slice and mark position.
+Automated numbers come only from the run that <work>/run.json records (the folder of geometry.json).
 Usage: python make_report.py <reading.json> <site_dir> <geometry.json>"""
-import glob
+import hashlib
 import json
 import os
 import sys
+
+from labels import read_run
 
 RANK = {"normal": 0, "normal-variant": 0, "incidental": 0, "mild": 1, "moderate": 2, "severe": 3}
 STATUS = {0: "normal", 1: "mild", 2: "moderate", 3: "severe"}
@@ -40,14 +43,18 @@ def place_views(f, anchor_pts, stacks, geo):
     f["views"] = views
 
 
-def _load_meshes(r, site, level_status):
+def _load_meshes(r, site, level_status, run):
     anchors = {}
     for reg in r["regions"]:
         p = os.path.join(site, "data", "meshes", reg["id"], "anchors.json")
-        if not os.path.exists(p):
+        if reg["id"] not in run["meshes"] or not os.path.exists(p):
             reg["meshes"] = []
             continue
-        a = json.load(open(p, encoding="utf-8"))
+        with open(p, "rb") as f:
+            raw = f.read()
+        if hashlib.sha256(raw).hexdigest() != run["meshes"][reg["id"]]:
+            sys.exit(f"{p} was written by another run. Run run_pipeline.py for this scan again.")
+        a = json.loads(raw)
         anchors[reg["id"]] = a["anchors"]
         meshes = []
         for m in a["meshes"]:
@@ -83,14 +90,11 @@ def _place_findings(r, anchors, stacks, geo):
                     m["status"] = STATUS[max(RANK.get(m["status"], 0), RANK[f["severity"]])]
 
 
-def _attach_measurements(r, work):
+def _attach_measurements(r, work, run):
     # automated per-level measurements (metrics.py) ride along on each level row
-    codes = {"cervical": "C", "thoracic": "T", "lumbar": "L"}
-    for region, code in codes.items():
-        found = sorted(glob.glob(os.path.join(work, f"metrics_{code}_*SAG_T2*.json")))
-        if not found:
-            continue
-        by_level = {m["level"]: m for m in json.load(open(found[0]))["levels"]}
+    for region, name in run["metrics"].items():
+        with open(os.path.join(work, name), encoding="utf-8") as f:
+            by_level = {m["level"]: m for m in json.load(f)["levels"]}
         for lv in r.get("levels", []):
             m = by_level.get(lv["level"]) if lv["region"] == region else None
             if m:
@@ -98,14 +102,32 @@ def _attach_measurements(r, work):
                                                    "cord_ap_at_disc_mm") if m.get(k) is not None}
 
 
-def _attach_sct(r, work):
+def _say_missing(r):
+    missing = [f"{lv['region']} {lv['level']}" for lv in r.get("levels", []) if not lv.get("measure")]
+    if missing:
+        r.setdefault("method", {}).setdefault("limitations", []).append(
+            "Automated measurements are missing for: " + ", ".join(missing) + ".")
+
+
+def _this_runs(work, name, run):
+    """A result another script wrote into the work folder, or None when there is none or it is from another run."""
+    p = os.path.join(work, name)
+    if not os.path.exists(p):
+        return None
+    with open(p, encoding="utf-8") as f:
+        d = json.load(f)
+    if d.get("run") != run["run"]:
+        print(f"WARN {name} left out: it is from another run. Make it again to include it.")
+        return None
+    return d
+
+
+def _attach_sct(r, work, run):
     # cervical cord vs healthy adults (modalities/spine_mri/sct/cord_compression.py), only where it measured one
-    sct_p = os.path.join(work, "sct_compression.json")
-    if os.path.exists(sct_p):
-        for level, v in json.load(open(sct_p)).get("levels", {}).items():
-            for lv in r.get("levels", []):
-                if lv["region"] == "cervical" and lv["level"] == level and v.get("cord_compression_ratio_hc") is not None:
-                    lv.setdefault("measure", {})["cord_compression_ratio_hc"] = v["cord_compression_ratio_hc"]
+    for level, v in (_this_runs(work, "sct_compression.json", run) or {}).get("levels", {}).items():
+        for lv in r.get("levels", []):
+            if lv["region"] == "cervical" and lv["level"] == level and v.get("cord_compression_ratio_hc") is not None:
+                lv.setdefault("measure", {})["cord_compression_ratio_hc"] = v["cord_compression_ratio_hc"]
 
 
 def _attach_reading_extras(r, reading_p):
@@ -139,21 +161,25 @@ def main(reading_p, site, geo_p):
     stacks = {e["id"]: e for e in json.load(open(os.path.join(site, "data", "stacks", "index.json")))}
     r = json.load(open(reading_p, encoding="utf-8"))
     level_status = {(lv["region"], lv["level"].replace("-", "_")): lv["status"] for lv in r.get("levels", [])}
-    anchors = _load_meshes(r, site, level_status)
-    _place_findings(r, anchors, stacks, geo)
     work = os.path.dirname(os.path.abspath(geo_p))
-    _attach_measurements(r, work)
-    _attach_sct(r, work)
+    run = read_run(work)
+    if not run.get("complete"):
+        sys.exit(f"{work} has no finished pipeline run (run.json). Run run_pipeline.py for this scan first.")
+    if any(e["source_series"] not in run["series"] for e in stacks.values()):
+        sys.exit("The site folder holds another scan's pictures. Run run_pipeline.py for this scan again.")
+    anchors = _load_meshes(r, site, level_status, run)
+    _place_findings(r, anchors, stacks, geo)
+    _attach_measurements(r, work, run)
+    _attach_sct(r, work, run)
+    _say_missing(r)
     _attach_reading_extras(r, reading_p)
     # the specialist model, only when one passed the ship rule (modalities/spine_mri/specialist.py writes this)
-    spec_p = os.path.join(work, "specialist.json")
-    if os.path.exists(spec_p):
-        spec = json.load(open(spec_p, encoding="utf-8"))
+    spec = _this_runs(work, "specialist.json", run)
+    if spec:
         _attach_model(r, spec, "specialist", "scorecard", "scorecard", "model_label", "model_short")
     # a development model beside it (specialist.py --dev-version N): no ship rule, never held-out numbers
-    dev_p = os.path.join(work, "specialist_dev.json")
-    if os.path.exists(dev_p):
-        dev = json.load(open(dev_p, encoding="utf-8"))
+    dev = _this_runs(work, "specialist_dev.json", run)
+    if dev:
         _attach_model(r, dev, "specialist_dev", "dev_scorecard", "dev_scorecard", "model_dev_label", "model_dev_short")
     out = os.path.join(site, "data", "report.json")
     json.dump(r, open(out, "w", encoding="utf-8"), indent=1, ensure_ascii=False)

@@ -70,9 +70,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import traceback
+import zipfile
 
 # numpy's OpenBLAS sets aside buffers for every core when it is imported: 0.8 GB of committed memory per process
 # on this 32-core PC, 0.1 GB with one thread (measured 2026-10-06). Nothing here does matrix maths.
@@ -800,6 +802,7 @@ def _fetch_files(s, rec, ctx, lst, need, folder, room):
                 return
             r = fetch.download(e, dst, ctx, label)
             with rec.lock:
+                forget_unpacked(d, e.name)
                 files[e.name] = r
                 room["landed"] += r["size"] - room["pre"].get(e.name, 0)
             rec.save()
@@ -818,6 +821,8 @@ def _fetch_files(s, rec, ctx, lst, need, folder, room):
                 log("%s: on disk but fails its check; fetching again" % label)
                 os.remove(dst)
         if r is None or not os.path.exists(dst):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(dst + ".released")       # the place an unpack of the OLD copy had reached
             try:
                 r = fetch.download(e, dst, ctx, label)
             except fetch.FetchError as x:
@@ -833,6 +838,7 @@ def _fetch_files(s, rec, ctx, lst, need, folder, room):
         elif e.kind == "instance":
             r["meta"] = {"patient": e.meta["patient"], "uid": e.meta["uid"], "instance": True}
         with rec.lock:
+            forget_unpacked(d, e.name)
             files[e.name] = r
             room["landed"] += r["size"] - room["pre"].get(e.name, 0)
         rec.save()
@@ -880,6 +886,79 @@ def first_part(fname, names):
     return next((w for w in want if w in names), None)
 
 
+def forget_unpacked(d, fname):
+    """A file fetched again is unpacked again: its "unpacked" mark goes, and for a later split part the mark of the
+    first volume it is unpacked through."""
+    gone = {fname, first_part(fname, d.get("files") or {})}
+    if d.get("unpacked_files"):
+        d["unpacked_files"] = [f for f in d["unpacked_files"] if f not in gone]
+
+
+def _members(path):
+    """{member path: size, or None when only its name is known} of the files in one archive still on disk."""
+    n = path.lower()
+    if n.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2")):
+        with tarfile.open(path) as t:
+            return {m.name: m.size for m in t if m.isfile()}
+    if n.endswith(".zip") and not os.path.exists(path[:-4] + ".z01"):
+        with zipfile.ZipFile(path) as z:
+            return {i.filename: i.file_size for i in z.infolist() if not i.is_dir()}
+    return dict.fromkeys(fetch._seven_zip_list(path))
+
+
+def _is_out(target, fname, r, src, over=()):
+    """Whether what `fname`, marked unpacked, gave is in `target`. An archive is checked member by member while it is
+    still on disk and can be listed; one already removed has nothing left to lose. `over`: paths a loose file of the
+    set lands on, so a member there is rightly another size."""
+    meta = r.get("meta", {})
+    sub = os.path.join(target, *fname.split("/")[:-1])
+
+    def there(path, size):
+        if not os.path.exists(path):
+            return False
+        return size is None or os.path.isdir(path) or os.path.getsize(path) == size
+    if meta.get("instance"):
+        dst = os.path.join(fetch.series_folder(target, meta), os.path.basename(fname))
+        return there(dst, r["size"] if os.path.exists(src) else None)
+    if meta.get("uid"):
+        return os.path.exists(os.path.join(fetch.series_folder(target, meta), ".unpacked"))
+    if SPLIT_PART.search(fname):
+        return True
+    if not fetch.is_archive(fname):
+        # one still in the download was not moved by this run's marks alone: its size must match too
+        return there(os.path.join(sub, os.path.basename(fname)), r["size"] if os.path.exists(src) else None)
+    if not os.path.exists(src):
+        return True
+    if os.path.exists(src + ".released"):          # its start is zeros now and cannot be listed: count what is out
+        out = sum(len(fs) + len(ds) for _, ds, fs in os.walk(sub))
+        return out >= fetch._released(src)[1]
+    try:
+        lead = fname.rpartition("/")[0]
+        return all(there(os.path.join(sub, *m.split("/")), None if (lead + "/" + m).lstrip("/") in over else size)
+                   for m, size in _members(src).items())
+    except Exception:  # noqa: BLE001  an archive that cannot be listed vouches for nothing
+        return False
+
+
+def _check_marks(name, d, done, target, src_of):
+    """Progress marks with no folder recorded for them (a record from before unpack_target, or a folder moved since):
+    a mark whose files are not in `target` is dropped, so it is unpacked again. A tar given back in part holds only its
+    rest, so without its earlier files in `target` nothing can be unpacked whole: refused, the download kept."""
+    loose = {f for f, r in d["files"].items() if not fetch.is_archive(f) and not r.get("meta")}
+    for fname, r in d["files"].items():
+        src = src_of(fname)
+        partly = os.path.exists(src + ".released")
+        if fname not in done and not partly:
+            continue
+        if not _is_out(target, fname, r, src, loose):
+            if partly:
+                raise fetch.FetchError("%s: %s was unpacked part way into a folder that is not %s, and its start has "
+                                       "been given back; the download is kept. Delete it and fetch it again"
+                                       % (name, fname, target))
+            if fname in done:
+                done.remove(fname)
+
+
 def _place(src, dst, size):
     """Move one landed file, or an Aspera package's folder, into the working copy (a rename when both are on
     one disk). One already there whole, from a run cut short after its move, counts as placed."""
@@ -902,20 +981,22 @@ def _vias(via):
     return [_drive(v) for v in (via or "").split(";") if v.strip()]
 
 
-def _working_target(name, need, beside=None, src=None, via=None, loose=False):
+def _working_target(name, need, beside=None, src=None, via=None, loose=False, begun=None):
     """Where the set's working copy goes, and the room claimed there: its junction's target when it has
     one, else the first working disk with room (waiting on the last one when none has it now), or (via) the
     working root on the first staging disk with room (waiting on the last), under its staging line: the copy only
     passes through on its way to another disk. A folder of the set already on a staging disk, from a run cut short,
     is gone on with there. `loose`: nothing to unpack, so the download's own disk comes first (a rename there, where
     another disk would take a copy). On the drive holding `src` (the download), `beside` is claimed instead: its big
-    tars give their room back as they unpack."""
+    tars give their room back as they unpack. `begun`: the folder an unpack cut short was writing, gone on with."""
     link = os.path.join(LINKS, name)
     home = _drive(os.path.realpath(src)) if src and beside is not None else None
     if os.path.lexists(link):
         if not fetch.is_link(link):
             raise fetch.FetchError("%s is a real folder, not a junction; left alone" % link)
         targets = [os.readlink(link).replace("\\\\?\\", "")]
+    elif begun:
+        targets = [begun]
     elif via:
         drives = _vias(via)
         if loose and home in drives:
@@ -1180,17 +1261,44 @@ def unpack_set(name, via=None):
     for fname in d["files"]:
         if SPLIT_PART.search(fname) and not first_part(fname, d["files"]):
             raise fetch.FetchError("%s: split part %s has no first volume in the set" % (name, fname))
+    # The marks belong to the folder they were made in, so a run cut short goes on there, whatever `via` says now.
+    begun = d.get("unpack_target")
+    if begun and not os.path.isdir(begun):
+        if not os.path.isdir(_drive(begun)):
+            raise fetch.FetchError("%s: its unpack stopped part way in %s, on a disk that is not here" % (name, begun))
+        lost = [f for f in d["files"] if os.path.exists(src_of(f) + ".released")]
+        if lost:
+            raise fetch.FetchError("%s: %s was unpacked part way into %s, which is gone, and its start has been given "
+                                   "back; the download is kept. Delete it and fetch it again" % (name, lost[0], begun))
+        log("%s: %s, where its unpack stopped, is gone: starting again" % (name, begun))
+        done.clear()
+        seen.clear()
+        begun = None
+        d.pop("unpack_target")
+    marked = bool(done) or any(os.path.exists(src_of(f) + ".released") for f in d["files"])
+    if marked and not begun:                       # an older record: the folder a run cut short left, if there is one
+        found = [os.path.join(r, name) for r in WORKING]
+        found = [t for t in found if os.path.isdir(t) and os.listdir(t)]
+        begun_guess = max(found, key=lambda t: len(_tree(t)), default=None)
+    else:
+        begun_guess = begun
     left = [src_of(f) for f in d["files"]
             if f not in seen and not SPLIT_PART.search(f) and os.path.exists(src_of(f))]
     need = sum(fetch.unpacked_size(x) for x in left)
     beside = sum(fetch.unpack_need(x, release=True) for x in left)   # its big tars give their bytes back as they go
     loose = not any(fetch.is_archive(x) for x in left)
-    target, room = _working_target(name, need, beside, src_root, via, loose)
+    target, room = _working_target(name, need, beside, src_root, via, loose, begun_guess)
     count = 0
     t0 = time.time()
     turn = None
     try:
         os.makedirs(target, exist_ok=True)         # in the try: a folder not made gives its room back
+        same_folder = begun and os.path.normcase(os.path.realpath(begun)) == os.path.normcase(os.path.realpath(target))
+        if not d.get("unpacked") and not same_folder:
+            _check_marks(name, d, done, target, src_of)
+            seen = set(done)
+        d["unpack_target"] = target.replace("\\", "/")     # before the first file: where a resume goes on
+        rec.save(True)
         # its download's disk too, unless that is the shingled one, whose reads never make it rewrite its bands: on
         # H:, a disk with one head, five unpacks reading and writing at once took 1 to 4 MB/s each (2026-10-11)
         shingled = via and _drive(os.path.realpath(src_root)) == _drive(SPARE)
@@ -1231,6 +1339,7 @@ def unpack_set(name, via=None):
     for r in d["files"].values():                  # a check made as it was unpacked (globus_fetch's tars) is made now
         if r.get("checked_when_unpacked"):
             r["checked"] = r.pop("checked_when_unpacked")
+    d.pop("unpack_target", None)
     d.update(working_copy=target.replace("\\", "/"), junction=link.replace("\\", "/"), unpacked=now())
     if via and _drive(os.path.realpath(target)) in _vias(via):   # it moves on once re-encoded (fetch_all's mover);
         d["staged"] = _drive(os.path.realpath(target)).rstrip("\\/")   # move_tier clears it

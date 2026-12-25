@@ -286,7 +286,7 @@ def last_dev_rows(state):
     return pd.read_csv(last_read(state)[2], dtype={"scan": str}, keep_default_na=False)
 
 
-def new_dev_rows(version, tag=None):
+def new_dev_rows(version, tag=None, with_version=None):
     """Version N's development rows: the five out-of-fold files (a pair's, named by its tag), all of them or an exit."""
     import segmenter  # noqa: PLC0415
 
@@ -297,6 +297,9 @@ def new_dev_rows(version, tag=None):
         if not os.path.exists(f):
             raise SystemExit("Version %d lacks %s: all %d folds' development rows are needed."
                              % (version, f, segmenter.FOLDS))
+        stale = segmenter.stale_rows(version, k, tag, with_version)
+        if stale:
+            raise SystemExit("%s cannot be used: %s. Read that fold again with segmenter.py predict dev." % (f, stale))
         parts.append(pd.read_csv(f, dtype={"scan": str}, keep_default_na=False))
     return pd.concat(parts, ignore_index=True)
 
@@ -308,7 +311,7 @@ def git_head():
 
 def rows_of(version, with_version, tag):
     """The read's development rows: a single version's five files, or a pair's five tagged ones."""
-    return new_dev_rows(version) if with_version is None else new_dev_rows(version, tag=tag)
+    return new_dev_rows(version) if with_version is None else new_dev_rows(version, tag=tag, with_version=with_version)
 
 
 def dev_gate(last, new, resamples=RESAMPLES, noise=0.0):
@@ -634,6 +637,17 @@ def selftest():
         # The pair: fold files are read from fake model folders (segmenter's prepare.OUT points at the temp folder).
         import segmenter  # noqa: PLC0415
 
+        # development rows with no record of what they were read with never reach the gate
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, segmenter.work_dir = segmenter.work_dir, lambda version: tmp
+            try:
+                for k in range(segmenter.FOLDS):
+                    last.to_csv(os.path.join(tmp, "oof_fold%d.csv" % k), index=False)
+                check("(f) unstamped development rows refused",
+                      "cannot be used" in (refused(keep["new_dev_rows"], 116) or ""))
+            finally:
+                segmenter.work_dir = folder
+
         def make_folds(d):
             os.makedirs(d, exist_ok=True)
             folds = []
@@ -652,7 +666,7 @@ def selftest():
                 g["OUT"], g["STATE"] = tmp, os.path.join(tmp, "final_eval.json")
                 fake = FakeLedger()
                 g["ledger"], g["git_head"] = fake, lambda: "abc"
-                g["last_dev_rows"], g["new_dev_rows"] = lambda st: last, lambda v, tag=None: better
+                g["last_dev_rows"], g["new_dev_rows"] = lambda st: last, lambda v, tag=None, **k: better
                 for v in (116, 115):
                     make_folds(segmenter.model_dir(v))
                 fin = {"version": 1, "reference": "ref", "test_opened": "t", "finished": "t2", "looks": []}
@@ -719,7 +733,7 @@ def selftest():
                 g["run"] = keep["run"]                  # case (e)'s stub is still installed: this one runs the real steps
                 fake = FakeLedger()
                 g["ledger"], g["git_head"] = fake, lambda: "abc"
-                g["last_dev_rows"], g["new_dev_rows"] = lambda st: last, lambda v, tag=None: better
+                g["last_dev_rows"], g["new_dev_rows"] = lambda st: last, lambda v, tag=None, **k: better
                 d121 = segmenter.model_dir(121)
                 os.makedirs(d121, exist_ok=True)
                 folds = []

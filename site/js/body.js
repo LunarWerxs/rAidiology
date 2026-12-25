@@ -1,6 +1,8 @@
 // body.js: a procedural translucent "glass" adult male (~178 cm), built from lathes and spheres.
 // Units are millimetres, feet on y = 0, +Z = the patient's front, +X = the patient's left.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -218,4 +220,129 @@ export function buildFloor() {
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = 1;
   return mesh;
+}
+
+/** Least-squares uniform scale + translation from reference vertebra centres onto spine.levels. */
+export function fitTransformToSpine(infoLevels, spine) {
+  const P = [];
+  const Q = [];
+  for (const [name, c] of Object.entries(infoLevels || {})) {
+    const e = spine.levels.get(name === 'sacrum' ? 'S1' : name);
+    if (e && e.kind !== 'disc') {
+      P.push(new THREE.Vector3(...c));
+      Q.push(e.center.clone());
+    }
+  }
+  if (P.length < 3) return { scale: 1, position: new THREE.Vector3() };
+  const pm = P.reduce((a, p) => a.add(p), new THREE.Vector3()).divideScalar(P.length);
+  const qm = Q.reduce((a, q) => a.add(q), new THREE.Vector3()).divideScalar(Q.length);
+  let num = 0;
+  let den = 0;
+  P.forEach((p, i) => {
+    const dp = p.clone().sub(pm);
+    num += dp.dot(Q[i].clone().sub(qm));
+    den += dp.lengthSq();
+  });
+  const scale = den > 0 ? num / den : 1;
+  const position = qm.clone().addScaledVector(pm, -scale);
+  return { scale, position };
+}
+
+function makeLoader() {
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  return loader;
+}
+
+/** Load the clean CC BY 4.0 real human body skin shell (male or female), fitted to the procedural spine. */
+export async function loadBodyShell(sex = 'male', spine, { material = null } = {}) {
+  const s = sex === 'female' ? 'female' : 'male';
+  const url = `data/models/body-${s}.glb`;
+  const infoUrl = s === 'female' ? 'data/models/skeleton-female.json' : 'data/models/skeleton.json';
+  const loader = makeLoader();
+  const [info, gltf] = await Promise.all([
+    fetch(infoUrl).then((r) => { if (!r.ok) throw new Error(infoUrl); return r.json(); }),
+    loader.loadAsync(url),
+  ]);
+  const mat = material || glassMaterial({ color: 0xdce6f0, base: 0.014, rim: 0.56, power: 2.5, opacity: 1 });
+  const group = new THREE.Group();
+  group.name = `body-shell-${s}`;
+  gltf.scene.updateMatrixWorld(true);
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const geo = o.geometry.clone();
+    geo.applyMatrix4(o.matrixWorld);
+    if (!geo.attributes.normal) geo.computeVertexNormals();
+    const m = new THREE.Mesh(geo, mat);
+    m.name = o.name || 'skin';
+    m.renderOrder = 10;
+    group.add(m);
+  });
+  if (spine) {
+    const fit = fitTransformToSpine(info.levels, spine);
+    group.scale.setScalar(fit.scale);
+    group.position.copy(fit.position);
+  }
+  return { group, material: mat, sex: s };
+}
+
+const ORGAN_COLORS = {
+  lungs: 0xb88992,
+  heart: 0xb55852,
+  liver: 0x9e745c,
+  kidneys: 0xa66858,
+};
+
+/** Lazily load clean non-genital reference organs (lungs, heart, liver, kidneys only). */
+export async function loadOrgans(sex = 'male', spine) {
+  const s = sex === 'female' ? 'female' : 'male';
+  const url = `data/models/organs-${s}.glb`;
+  const infoUrl = s === 'female' ? 'data/models/skeleton-female.json' : 'data/models/skeleton.json';
+  const loader = makeLoader();
+  const [info, gltf] = await Promise.all([
+    fetch(infoUrl).then((r) => { if (!r.ok) throw new Error(infoUrl); return r.json(); }),
+    loader.loadAsync(url),
+  ]);
+  const group = new THREE.Group();
+  group.name = `organs-${s}`;
+  gltf.scene.updateMatrixWorld(true);
+  const parts = [];
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const name = (/^mesh_\d+$/.test(o.name) && o.parent.name) || o.name || o.parent.name;
+    const geo = o.geometry.clone();
+    geo.applyMatrix4(o.matrixWorld);
+    if (!geo.attributes.normal) geo.computeVertexNormals();
+    const key = Object.keys(ORGAN_COLORS).find((k) => name.toLowerCase().includes(k)) || 'lungs';
+    const mat = new THREE.MeshPhysicalMaterial({
+      color: ORGAN_COLORS[key],
+      roughness: 0.45,
+      metalness: 0,
+      clearcoat: 0.25,
+      clearcoatRoughness: 0.35,
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+    });
+    const m = new THREE.Mesh(geo, mat);
+    m.name = name;
+    m.renderOrder = 3;
+    group.add(m);
+    parts.push({ name, mesh: m, mat, baseOpacity: 0.56 });
+  });
+  if (spine) {
+    const fit = fitTransformToSpine(info.levels, spine);
+    group.scale.setScalar(fit.scale);
+    group.position.copy(fit.position);
+  }
+  return {
+    group,
+    parts,
+    sex: s,
+    setFade(opacity = 1) {
+      for (const p of parts) {
+        p.mat.opacity = p.baseOpacity * opacity;
+      }
+    },
+  };
 }

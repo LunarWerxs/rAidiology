@@ -1,0 +1,7 @@
+# Reading a CT as well (a processor-only torch is enough)
+-r requirements.txt
+torch
+nibabel
+psutil
+scipy
+SimpleITK
